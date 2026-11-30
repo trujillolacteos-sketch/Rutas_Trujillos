@@ -275,10 +275,15 @@ export async function generateMasterPlan(existingRoutes = [], clientOverrides = 
       freq = cOverride.visitFrequency;
     }
 
+    // Dato base permanente desde la etiqueta de Odoo (category_id)
+    const odooTagDays = (c.permanentDays && c.permanentDays.length > 0) ? c.permanentDays : undefined;
     const permanentRouteId = cOverride.permanentRouteId !== void 0 ? cOverride.permanentRouteId : (c.permanentRouteId || undefined);
-    const permanentDay = cOverride.permanentDay !== void 0 ? cOverride.permanentDay : (c.permanentDay || undefined);
-    const permanentDays = cOverride.permanentDays !== void 0 ? cOverride.permanentDays : (c.permanentDays || undefined);
-    const assignedDays = cOverride.assignedDays !== void 0 ? cOverride.assignedDays : (c.assignedDays || undefined);
+    
+    // Si Odoo tiene etiquetas de días, se toman de base permanente para la visita
+    const permanentDays = odooTagDays || cOverride.permanentDays || c.permanentDays || undefined;
+    const permanentDay = (permanentDays && permanentDays.length > 0) ? permanentDays[0] : (cOverride.permanentDay !== void 0 ? cOverride.permanentDay : c.permanentDay);
+    const assignedDays = permanentDays || cOverride.assignedDays || c.assignedDays || undefined;
+    const assignedDay = permanentDay;
     
     // Si tiene días permanentes o asignados, la frecuencia mínima coincide con la cantidad de días
     const explicitDays = (permanentDays && permanentDays.length > 0) ? permanentDays : (assignedDays && assignedDays.length > 0 ? assignedDays : undefined);
@@ -299,6 +304,7 @@ export async function generateMasterPlan(existingRoutes = [], clientOverrides = 
       permanentDay: permanentDay,
       assignedDays: explicitDays || (finalDay ? [finalDay] : undefined),
       permanentDays: permanentDays,
+      tags: c.tags || [],
       name: c.name,
       lat,
       lng,

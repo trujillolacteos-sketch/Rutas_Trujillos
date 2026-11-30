@@ -370,6 +370,21 @@ export async function triggerWeeklyAutomatedSync() {
       existingState.visits || [],
       existingState.zoneOverrides || {}
     );
+    // Persistir permanentemente los días fidelizados de la etiqueta de Odoo en clientOverrides
+    plan.clients.forEach((cl: any) => {
+      if (cl.permanentDays && cl.permanentDays.length > 0) {
+        if (!existingState.clientOverrides) existingState.clientOverrides = {};
+        existingState.clientOverrides[cl.id] = {
+          ...(existingState.clientOverrides[cl.id] || {}),
+          permanentDays: cl.permanentDays,
+          permanentDay: cl.permanentDay || cl.permanentDays[0],
+          assignedDays: cl.permanentDays,
+          assignedDay: cl.permanentDay || cl.permanentDays[0],
+          visitFrequency: cl.visitFrequency || cl.permanentDays.length
+        };
+      }
+    });
+
     const state = {
       clients: plan.clients,
       visits: plan.visits,

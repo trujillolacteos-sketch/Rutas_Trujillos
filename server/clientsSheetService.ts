@@ -186,8 +186,15 @@ export function formatPartnerToClientItem(p: any): SyncedClientItem {
     ruta = String(p.user_id[1]);
   }
 
-  // Día de visita desde notas/comment
-  const diaVisita = cleanHtmlComment(p.comment || '');
+  // Día de visita desde etiqueta de Odoo (prioritario) o notas/comment
+  let diaVisita = '';
+  if (Array.isArray(p.permanentDays) && p.permanentDays.length > 0) {
+    diaVisita = p.permanentDays.join(', ');
+  } else if (Array.isArray(p.assignedDays) && p.assignedDays.length > 0) {
+    diaVisita = p.assignedDays.join(', ');
+  } else {
+    diaVisita = cleanHtmlComment(p.comment || '');
+  }
 
   // Estado
   let estadoStr = '';

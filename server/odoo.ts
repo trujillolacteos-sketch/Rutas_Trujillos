@@ -81,17 +81,76 @@ export async function executeKw(model: string, method: string, args: any[], kwar
   });
 }
 
+export function normalizeDay(name: string): string | null {
+  const n = (name || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
+  if (n === 'lunes') return 'Lunes';
+  if (n === 'martes') return 'Martes';
+  if (n === 'miercoles') return 'Miércoles';
+  if (n === 'jueves') return 'Jueves';
+  if (n === 'viernes') return 'Viernes';
+  if (n === 'sabado' || n === 'sabados') return 'Sábado';
+  if (n === 'domingo') return 'Domingo';
+  return null;
+}
+
+export const DAYS_ORDER = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
+
 export async function fetchClients() {
-  // Only active clients that are actually customers
-  return await executeKw(
+  // 1. Obtener categorías / etiquetas de Odoo (res.partner.category) para traducir category_id
+  let catMap: Record<number, string> = {};
+  try {
+    const cats = await executeKw(
+      "res.partner.category",
+      "search_read",
+      [[]],
+      { fields: ["id", "name"] }
+    );
+    if (Array.isArray(cats)) {
+      for (const c of cats) catMap[c.id] = c.name;
+    }
+  } catch (e: any) {
+    console.warn("[odoo] Advertencia: No se pudieron obtener etiquetas res.partner.category:", e.message);
+  }
+
+  // 2. Traer clientes activos incluyendo category_id y comment
+  const partners = await executeKw(
     "res.partner",
     "search_read",
     [[["active", "=", true]]],
     {
-      fields: ["id", "name", "partner_latitude", "partner_longitude", "city", "state_id", "street", "street2", "zip", "company_type", "is_company"],
-      limit: 2000 // Ensure we get a good amount
+      fields: [
+        "id", "name", "partner_latitude", "partner_longitude", "city",
+        "state_id", "street", "street2", "zip", "company_type", "is_company",
+        "category_id", "comment"
+      ],
+      limit: 2500
     }
   );
+
+  // 3. Procesar permanentemente las etiquetas de Odoo para extraer días fidelizados de visita
+  if (Array.isArray(partners)) {
+    for (const p of partners) {
+      const rawTagNames = (p.category_id || []).map((id: number) => catMap[id] || '').filter(Boolean);
+      p.tags = rawTagNames;
+
+      const detectedDays: string[] = [];
+      rawTagNames.forEach((tn: string) => {
+        const d = normalizeDay(tn);
+        if (d && !detectedDays.includes(d)) detectedDays.push(d);
+      });
+
+      if (detectedDays.length > 0) {
+        detectedDays.sort((a, b) => DAYS_ORDER.indexOf(a) - DAYS_ORDER.indexOf(b));
+        p.permanentDays = detectedDays;
+        p.permanentDay = detectedDays[0];
+        p.assignedDays = detectedDays;
+        p.assignedDay = detectedDays[0];
+        p.visitFrequency = detectedDays.length;
+      }
+    }
+  }
+
+  return partners;
 }
 
 export async function fetchRoutes() {
