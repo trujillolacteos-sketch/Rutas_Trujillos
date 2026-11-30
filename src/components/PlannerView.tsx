@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { apiFetch } from '../lib/api';
 import { AppState, PlannedVisit, ClientData } from '../types';
 import { Map, Volume2, VolumeX, ShoppingCart, CheckCircle, Store, ChevronUp, ChevronDown, Clock, MapPin, AlertTriangle, XCircle, Wand2, Navigation, FileSpreadsheet, Copy, Check, Key, Eye, EyeOff, ExternalLink, User, X } from 'lucide-react';
