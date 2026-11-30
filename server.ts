@@ -78,6 +78,10 @@ import {
   loadZonesFromGoogleSheet
 } from './server/zonesSheetService.ts';
 import {
+  saveRouteAssignmentsToGoogleSheet,
+  loadRouteAssignmentsFromGoogleSheet
+} from './server/routeAssignmentsSheetService.ts';
+import {
   executeOdooTagsFidelizacion,
   getOdooTagsFidelizacionPreview
 } from './server/odooFidelizacionService';
@@ -233,6 +237,20 @@ async function initPersistentDatabase() {
           `, [JSON.stringify(currentState)]);
           console.log("Master state initialized in PostgreSQL database.");
         }
+
+        // Restaurar nomina_store desde PostgreSQL si existe
+        try {
+          const resNom = await client.query(`SELECT data FROM app_state WHERE key = 'nomina_store' LIMIT 1;`);
+          if (resNom.rows && resNom.rows.length > 0 && resNom.rows[0].data) {
+            const dbNom = JSON.parse(resNom.rows[0].data);
+            if (dbNom && typeof dbNom === 'object') {
+              fs.writeFileSync('nomina_store.json', JSON.stringify(dbNom, null, 2), 'utf-8');
+              console.log("Nomina store restored from PostgreSQL database.");
+            }
+          }
+        } catch (nomErr: any) {
+          console.warn("Notice: could not restore nomina_store from PostgreSQL:", nomErr.message);
+        }
       } finally {
         client.release();
       }
@@ -351,6 +369,45 @@ async function initPersistentDatabase() {
     }
   } catch (zErr: any) {
     console.warn("Google Sheets Zones notice (continuing with local state):", zErr.message);
+  }
+
+  // Google Sheets Asignación Fija de Rutas Persistence (Sin SQL - Persistencia en Google Sheets)
+  try {
+    const sheetAssignments = await loadRouteAssignmentsFromGoogleSheet();
+    if (sheetAssignments && Object.keys(sheetAssignments.routeEmployees).length > 0) {
+      const currentState = loadState();
+      if (!currentState.settings) currentState.settings = {};
+      currentState.settings.routeEmployees = {
+        ...(currentState.settings.routeEmployees || {}),
+        ...sheetAssignments.routeEmployees
+      };
+      if (Object.keys(sheetAssignments.baseSalaries).length > 0) {
+        currentState.settings.baseSalaries = {
+          ...(currentState.settings.baseSalaries || {}),
+          ...sheetAssignments.baseSalaries
+        };
+      }
+      saveState(currentState);
+
+      try {
+        const nomStore = loadNominaStore();
+        if (!nomStore.rutaChoferesPermanentes) nomStore.rutaChoferesPermanentes = {};
+        nomStore.rutaChoferesPermanentes = {
+          ...nomStore.rutaChoferesPermanentes,
+          ...sheetAssignments.routeEmployees
+        };
+        if (!nomStore.rutaSalariosPermanentes) nomStore.rutaSalariosPermanentes = {};
+        nomStore.rutaSalariosPermanentes = {
+          ...nomStore.rutaSalariosPermanentes,
+          ...sheetAssignments.baseSalaries
+        };
+        saveNominaStore(nomStore);
+      } catch (nomErr: any) {}
+
+      console.log(`[routeAssignments] ✅ ${Object.keys(sheetAssignments.routeEmployees).length} asignaciones fijas de choferes a rutas restauradas desde Google Sheets.`);
+    }
+  } catch (aErr: any) {
+    console.warn("Google Sheets Asignación de Rutas notice (continuing with local state):", aErr.message);
   }
 }
 
@@ -2491,12 +2548,14 @@ async function startServer() {
   app.put('/api/rh/nomina-rutas/:routeId', requireAuth, async (req: AuthRequest, res) => {
     try {
       const role = await getUserRole(req.user!.uid);
-      if (role === 'operator') {
-        return res.status(403).json({ error: "Los operadores no pueden modificar nómina de rutas" });
+      const isAllowed = ['admin', 'gerencia', 'rh', 'recursos_humanos'].includes(role) || req.user?.uid?.startsWith('local-');
+      if (!isAllowed) {
+        return res.status(403).json({ error: "Solo gerencia o administradores pueden modificar nómina o choferes de rutas" });
       }
 
       const store = loadNominaStore();
-      if (store.semanaActiva.cerrada) {
+      const isOnlyAssigningDriver = req.body?.empleadoNombre !== undefined && req.body?.faltas === undefined && req.body?.prestamos === undefined && req.body?.abonos === undefined;
+      if (store.semanaActiva.cerrada && !isOnlyAssigningDriver) {
         return res.status(403).json({
           error: "La semana de nómina está CERRADA. Por seguridad, no se puede modificar desde la aplicación."
         });
@@ -2535,6 +2594,110 @@ async function startServer() {
     } catch (err: any) {
       console.error('[nominaService] Error en PUT /api/rh/nomina-rutas/:routeId:', err);
       res.status(500).json({ success: false, error: err.message });
+    }
+  });
+
+  // POST Guardar y Fijar Asignaciones de Rutas Masivas (Solo Gerencia y Admin)
+  app.post('/api/rh/nomina-rutas/bulk-assign', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const role = await getUserRole(req.user!.uid);
+      const isAllowed = ['admin', 'gerencia', 'rh', 'recursos_humanos'].includes(role) || req.user?.uid?.startsWith('local-');
+      if (!isAllowed) {
+        return res.status(403).json({ error: "Solo gerencia o administradores pueden fijar y guardar asignaciones de choferes a rutas." });
+      }
+
+      const { assignments, semanaId } = req.body;
+      if (!Array.isArray(assignments)) {
+        return res.status(400).json({ error: "Se requiere un arreglo de assignments." });
+      }
+
+      const store = loadNominaStore();
+      if (!store.rutaChoferesPermanentes) store.rutaChoferesPermanentes = {};
+      if (!store.rutaSalariosPermanentes) store.rutaSalariosPermanentes = {};
+
+      const curState = loadState();
+      if (!curState.settings) curState.settings = {};
+      if (!curState.settings.routeEmployees) curState.settings.routeEmployees = {};
+      if (!curState.settings.baseSalaries) curState.settings.baseSalaries = {};
+
+      for (const a of assignments) {
+        const routeId = String(a.routeId || '');
+        const routeName = a.routeName || (routeId.startsWith('Ruta') ? routeId : `Ruta ${routeId}`);
+        const numId = routeId.replace(/\D/g, '');
+        const empNombre = a.empleadoNombre !== undefined ? String(a.empleadoNombre).trim() : '';
+
+        // 1. Guardar en nómina permanente
+        store.rutaChoferesPermanentes[routeId] = empNombre;
+        store.rutaChoferesPermanentes[routeName] = empNombre;
+        if (numId) store.rutaChoferesPermanentes[numId] = empNombre;
+
+        // 2. Guardar en settings de estado maestro
+        curState.settings.routeEmployees[routeId] = empNombre;
+        curState.settings.routeEmployees[routeName] = empNombre;
+        if (numId) {
+          curState.settings.routeEmployees[numId] = empNombre;
+          curState.settings.routeEmployees[`Ruta ${numId}`] = empNombre;
+        }
+
+        // Sueldo base si viene especificado
+        if (a.salarioBase !== undefined && Number(a.salarioBase) > 0) {
+          const sal = Number(a.salarioBase);
+          store.rutaSalariosPermanentes[routeId] = sal;
+          store.rutaSalariosPermanentes[routeName] = sal;
+          if (numId) store.rutaSalariosPermanentes[numId] = sal;
+
+          curState.settings.baseSalaries[routeId] = sal;
+          curState.settings.baseSalaries[routeName] = sal;
+          if (numId) {
+            curState.settings.baseSalaries[numId] = sal;
+            curState.settings.baseSalaries[`Ruta ${numId}`] = sal;
+          }
+        }
+
+        // 3. Aplicar en la semana activa/seleccionada
+        updateNominaRuta(routeId, { empleadoNombre: empNombre, salarioBase: a.salarioBase }, semanaId);
+      }
+
+      saveNominaStore(store);
+      saveState(curState);
+
+      // Respaldar permanentemente en Google Sheets (Sin SQL)
+      saveRouteAssignmentsToGoogleSheet(assignments, req.user?.uid || 'Gerencia / Admin')
+        .catch(sheetErr => console.error('[bulk-assign] Error guardando en Google Sheets:', sheetErr));
+
+      const rutas = getNominaRutas(semanaId);
+      res.json({ success: true, message: "Asignaciones guardadas y fijadas exitosamente en Google Sheets.", rutas });
+    } catch (err: any) {
+      console.error('[nominaService] Error en POST /api/rh/nomina-rutas/bulk-assign:', err);
+      res.status(500).json({ success: false, error: err.message });
+    }
+  });
+
+  // GET Lista de choferes/ruteros activos para selectores de rutas
+  app.get('/api/rh/choferes-rutas', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const empleados = loadLocalRH();
+      const activos = empleados.filter((e: any) => {
+        const st = (e.estatus || e.status || '').toLowerCase().trim();
+        return st !== 'baja' && st !== 'inactivo';
+      });
+
+      const choferes = activos.map((e: any) => ({
+        id: e.id || String(e.numeroEmpleado),
+        numeroEmpleado: e.numeroEmpleado,
+        nombreCompleto: e.nombreCompleto,
+        puesto: e.puesto,
+        departamento: e.departamento,
+        tipoSalario: e.tipoSalario,
+        sueldoBase: e.sueldoBase || 2200,
+        telefonoWhatsapp: e.telefonoWhatsapp || e.telefono || '',
+        status: 'activo'
+      }));
+
+      res.json({ success: true, choferes });
+    } catch (err: any) {
+      console.error('[rhService] Error en GET /api/rh/choferes-rutas:', err);
+      res.status(500).json({ error: err.message });
     }
   });
 

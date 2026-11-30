@@ -20,7 +20,9 @@ import {
   ChevronDown,
   ChevronUp,
   Wallet,
-  RotateCcw
+  RotateCcw,
+  Save,
+  Lock
 } from "lucide-react";
 import { AppState } from "../types";
 
@@ -134,6 +136,10 @@ export default function CommissionsView({
   const operatorRoute = user?.username || "";
   const canEditRoutes = !isOperator;
   const isRHOrAdmin = ['admin', 'gerencia', 'rh', 'recursos_humanos'].includes(role || '') || !role || canEditRoutes;
+  const isAdminOrGerencia = ['admin', 'gerencia', 'rh', 'recursos_humanos'].includes(role || '') || (!role && !isOperator);
+
+  const [savingAssignments, setSavingAssignments] = useState(false);
+  const [savedSuccessMsg, setSavedSuccessMsg] = useState("");
 
   const [commissions, setCommissions] = useState<any[]>([]);
   const [rhEmpleados, setRhEmpleados] = useState<RHEmpleadoSimple[]>([]);
@@ -202,17 +208,24 @@ export default function CommissionsView({
         setCommissions(Array.isArray(dataComm) ? dataComm : []);
       }
 
-      // 2. Cargar colaboradores de RH
-      if (canEditRoutes) {
-        try {
-          const resRH = await apiFetch("/api/rh/empleados", { headers });
-          if (resRH.ok) {
-            const dataRH = await resRH.json();
-            setRhEmpleados(Array.isArray(dataRH) ? dataRH : (dataRH.empleados || []));
-          }
-        } catch (rhErr) {
-          console.warn("Could not load RH empleados:", rhErr);
+      // 2. Cargar colaboradores de RH (con fallback a catálogo de choferes)
+      try {
+        let emps: any[] = [];
+        const resRH = await apiFetch("/api/rh/empleados", { headers }).catch(() => null);
+        if (resRH && resRH.ok) {
+          const dataRH = await resRH.json();
+          emps = Array.isArray(dataRH) ? dataRH : (dataRH.empleados || []);
         }
+        if (emps.length === 0) {
+          const resChoferes = await apiFetch("/api/rh/choferes-rutas", { headers }).catch(() => null);
+          if (resChoferes && resChoferes.ok) {
+            const dataChoferes = await resChoferes.json();
+            emps = dataChoferes.choferes || [];
+          }
+        }
+        setRhEmpleados(emps);
+      } catch (rhErr) {
+        console.warn("Could not load RH empleados:", rhErr);
       }
 
       // 3. Cargar nómina de rutas del backend
@@ -317,6 +330,54 @@ export default function CommissionsView({
       }
     } catch (err) {
       console.error("Error assigning employee to route:", err);
+    }
+  };
+
+  // Guardar y fijar permanentemente todas las asignaciones de rutas (Sin SQL - Persistencia en Google Sheets)
+  const handleSaveAllRouteAssignments = async () => {
+    if (!isAdminOrGerencia) return;
+    setSavingAssignments(true);
+    setSavedSuccessMsg("");
+    try {
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (token) headers["Authorization"] = "Bearer " + token;
+
+      const assignments = rutasList.map(r => {
+        const empNombre = localRouteEmployees[String(r.routeId)] !== undefined
+          ? localRouteEmployees[String(r.routeId)]
+          : (localRouteEmployees[r.routeName] !== undefined
+              ? localRouteEmployees[r.routeName]
+              : (r.empleadoNombre || ""));
+        return {
+          routeId: r.routeId,
+          routeName: r.routeName,
+          empleadoNombre: empNombre,
+          salarioBase: r.salarioBase
+        };
+      });
+
+      const res = await apiFetch('/api/rh/nomina-rutas/bulk-assign', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          assignments,
+          semanaId: selectedWeek
+        })
+      });
+
+      if (res.ok) {
+        setSavedSuccessMsg("¡Choferes fijados permanentemente a las rutas!");
+        await fetchData();
+        setTimeout(() => setSavedSuccessMsg(""), 5000);
+      } else {
+        const errData = await res.json().catch(() => ({}));
+        setErrorMsg(errData.error || "Error al guardar asignaciones");
+      }
+    } catch (err: any) {
+      console.error("Error saving all route assignments:", err);
+      setErrorMsg(err.message || "Error al guardar asignaciones");
+    } finally {
+      setSavingAssignments(false);
     }
   };
 
@@ -641,31 +702,35 @@ export default function CommissionsView({
     return { ventas, comisiones, comInd, comComp, pagos, deudaPrestamos };
   }, [rutasList]);
 
-  // Colaboradores de RH exclusivos para rutas: jornada 'rutero' o puesto/departamento 'ruta' / 'chofer'
+  // Colaboradores de RH para rutas (con prioridad ⭐ a jornada rutero o puesto de ruta/chofer)
   const choferesRuterosRH = useMemo(() => {
-    return rhEmpleados.filter(e => {
-      const statusStr = (e.status || e.estatus || '').toLowerCase().trim();
-      if (statusStr === 'baja' || statusStr === 'inactivo') return false;
-      const tipo = (e.tipoSalario || e.tipoJornada || '').toLowerCase().trim();
-      const puesto = (e.puesto || '').toLowerCase().trim();
-      const depto = (e.departamento || '').toLowerCase().trim();
-      
-      const isRutero = tipo === 'rutero';
-      const isRutaPuesto = puesto.includes('ruta') || puesto.includes('rutero') || puesto.includes('chofer') || puesto.includes('repartidor');
-      const isRutaDepto = depto.includes('ruta') || depto.includes('rutero');
+    const activos = rhEmpleados.filter(e => {
+      const statusStr = (e.status || (e as any).estatus || '').toLowerCase().trim();
+      return statusStr !== 'baja' && statusStr !== 'inactivo';
+    });
 
-      return isRutero || isRutaPuesto || isRutaDepto;
+    return activos.sort((a, b) => {
+      const isRuteroA = (a.tipoSalario === 'rutero' || (a.puesto || '').toLowerCase().includes('ruta') || (a.puesto || '').toLowerCase().includes('chofer') || (a.departamento || '').toLowerCase().includes('ruta'));
+      const isRuteroB = (b.tipoSalario === 'rutero' || (b.puesto || '').toLowerCase().includes('ruta') || (b.puesto || '').toLowerCase().includes('chofer') || (b.departamento || '').toLowerCase().includes('ruta'));
+      if (isRuteroA && !isRuteroB) return -1;
+      if (!isRuteroA && isRuteroB) return 1;
+      return a.nombreCompleto.localeCompare(b.nombreCompleto);
     });
   }, [rhEmpleados]);
 
-  // Obtener choferes disponibles para la ruta, conservando el actualmente asignado si ya tiene chofer
+  // Obtener choferes disponibles para la ruta, garantizando que el chofer actualmente asignado SIEMPRE exista como opción
   const getChoferesForRoute = (currentlyAssignedName?: string) => {
     if (!currentlyAssignedName) return choferesRuterosRH;
-    const exists = choferesRuterosRH.some(c => c.nombreCompleto === currentlyAssignedName);
+    const norm = currentlyAssignedName.toLowerCase().trim();
+    const exists = choferesRuterosRH.some(c => c.nombreCompleto.toLowerCase().trim() === norm);
     if (exists) return choferesRuterosRH;
-    const match = rhEmpleados.find(e => e.nombreCompleto === currentlyAssignedName);
+    const match = rhEmpleados.find(e => e.nombreCompleto.toLowerCase().trim() === norm);
     if (match) return [match, ...choferesRuterosRH];
-    return choferesRuterosRH;
+    // Fallback de seguridad: crear opción para que el selector jamás colapse a "-- Sin chofer asignado --"
+    return [
+      { id: 'temp-' + currentlyAssignedName, numeroEmpleado: '0', nombreCompleto: currentlyAssignedName, puesto: 'Ruta', departamento: 'Ruta', sueldoBase: 2200, tipoSalario: 'rutero', status: 'activo' as const },
+      ...choferesRuterosRH
+    ];
   };
 
   // Ruta activa seleccionada
@@ -844,8 +909,39 @@ export default function CommissionsView({
                     Nómina Consolidada por Ruta • {selectedWeek}
                   </h3>
                   <p className="text-xs text-slate-500">
-                    Asigna el colaborador del Padrón de RH en el selector para asociar su sueldo base y saldos.
+                    {isAdminOrGerencia
+                      ? "Asigna o ajusta los choferes de cada ruta y presiona Guardar para fijarlos permanentemente."
+                      : "Visualización de choferes asignados y nómina autorizada por gerencia."}
                   </p>
+                </div>
+
+                <div className="flex items-center gap-3">
+                  {savedSuccessMsg && (
+                    <div className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold rounded-lg shadow-sm animate-fade-in">
+                      <Check className="w-3.5 h-3.5 text-emerald-600" />
+                      <span>{savedSuccessMsg}</span>
+                    </div>
+                  )}
+                  {isAdminOrGerencia && (
+                    <button
+                      onClick={handleSaveAllRouteAssignments}
+                      disabled={savingAssignments}
+                      className="flex items-center gap-2 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white text-xs font-bold rounded-xl shadow-md transition-all disabled:opacity-50 cursor-pointer"
+                      title="Fijar permanentemente el chofer asignado a cada ruta para que no se mueva entre semanas"
+                    >
+                      {savingAssignments ? (
+                        <>
+                          <RefreshCw className="w-4 h-4 animate-spin" />
+                          <span>Guardando Asignaciones...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Save className="w-4 h-4 stroke-[2.5]" />
+                          <span>💾 Guardar Asignaciones de Rutas</span>
+                        </>
+                      )}
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -880,11 +976,15 @@ export default function CommissionsView({
                             <select
                               value={r.empleadoNombre || ""}
                               onChange={(e) => handleAssignEmpleado(r.routeId, r.routeName, e.target.value)}
-                              className={`w-full text-xs font-semibold rounded-lg px-2 py-1.5 border appearance-none outline-none focus:ring-2 focus:ring-emerald-500 cursor-pointer ${
+                              disabled={!isAdminOrGerencia}
+                              className={`w-full text-xs font-semibold rounded-lg px-2 py-1.5 border appearance-none outline-none focus:ring-2 focus:ring-emerald-500 ${
+                                !isAdminOrGerencia ? 'opacity-85 cursor-not-allowed bg-slate-50 text-slate-700' : 'cursor-pointer'
+                              } ${
                                 r.empleadoNombre
                                   ? 'bg-emerald-50/40 text-emerald-900 border-emerald-300 font-bold'
                                   : 'bg-amber-50 text-amber-800 border-amber-300'
                               }`}
+                              title={!isAdminOrGerencia ? "Solo Gerencia o Administrador pueden reasignar choferes" : "Selecciona el colaborador asignado a esta ruta"}
                             >
                               <option value="">-- Sin chofer asignado --</option>
                               {getChoferesForRoute(r.empleadoNombre).map((emp) => (
@@ -893,7 +993,11 @@ export default function CommissionsView({
                                 </option>
                               ))}
                             </select>
-                            <ChevronDown className="w-3.5 h-3.5 text-slate-400 absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+                            {isAdminOrGerencia ? (
+                              <ChevronDown className="w-3.5 h-3.5 text-slate-400 absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+                            ) : (
+                              <Lock className="w-3 h-3 text-slate-400 absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+                            )}
                           </div>
                         </td>
                         <td className="p-3 text-right font-mono font-medium text-slate-700">
@@ -1056,7 +1160,7 @@ export default function CommissionsView({
                       <span className="text-[10px] font-bold text-slate-400 uppercase block mb-1">
                         Colaborador / Chofer:
                       </span>
-                      {canEditRoutes ? (
+                      {isAdminOrGerencia ? (
                         <div className="relative">
                           <select
                             value={activeRouteItem.empleadoNombre || ""}

@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { pool } from '../src/db/index.ts';
 import { getGoogleAccessToken } from './googleCredentials.ts';
 import { loadLocalRH, getEmpleadosActivosRH, normalizeEmployeeName, EmpleadoRH } from './rhService.ts';
 import { loadStore as loadChecadasStore, SemanaChecadas, EmpleadoChecada, getWeekDetails } from './checadasService.ts';
@@ -371,6 +372,20 @@ export function loadNominaStore(): NominaStore {
         if (!parsed.rutasAjustes) parsed.rutasAjustes = {};
         if (!parsed.rutaChoferesPermanentes) parsed.rutaChoferesPermanentes = {};
         if (!parsed.rutaSalariosPermanentes) parsed.rutaSalariosPermanentes = {};
+
+        // Auto-recuperar choferes permanentes de data_store.json si están vacíos
+        if (Object.keys(parsed.rutaChoferesPermanentes).length === 0 && fs.existsSync('data_store.json')) {
+          try {
+            const ds = JSON.parse(fs.readFileSync('data_store.json', 'utf-8'));
+            if (ds?.settings?.routeEmployees && Object.keys(ds.settings.routeEmployees).length > 0) {
+              parsed.rutaChoferesPermanentes = { ...ds.settings.routeEmployees };
+            }
+            if (ds?.settings?.baseSalaries && Object.keys(ds.settings.baseSalaries).length > 0) {
+              parsed.rutaSalariosPermanentes = { ...ds.settings.baseSalaries };
+            }
+          } catch (e) {}
+        }
+
         return parsed;
       }
     }
@@ -407,6 +422,19 @@ export function loadNominaStore(): NominaStore {
     rutaSalariosPermanentes: {}
   };
 
+  // Intentar cargar asignaciones existentes de data_store.json
+  if (fs.existsSync('data_store.json')) {
+    try {
+      const ds = JSON.parse(fs.readFileSync('data_store.json', 'utf-8'));
+      if (ds?.settings?.routeEmployees) {
+        store.rutaChoferesPermanentes = { ...ds.settings.routeEmployees };
+      }
+      if (ds?.settings?.baseSalaries) {
+        store.rutaSalariosPermanentes = { ...ds.settings.baseSalaries };
+      }
+    } catch (e) {}
+  }
+
   saveNominaStore(store);
   return store;
 }
@@ -416,6 +444,20 @@ export function saveNominaStore(store: NominaStore): void {
     fs.writeFileSync(getStorePath(), JSON.stringify(store, null, 2), 'utf-8');
   } catch (err) {
     console.error('[nominaService] Error guardando nomina_store.json:', err);
+  }
+
+  // Persistir en PostgreSQL para que no se pierda al reiniciar o redeplegar en Render
+  if (process.env.DATABASE_URL) {
+    try {
+      pool.query(`
+        INSERT INTO app_state (key, data, updated_at)
+        VALUES ('nomina_store', $1, NOW())
+        ON CONFLICT (key) DO UPDATE
+        SET data = EXCLUDED.data, updated_at = NOW();
+      `, [JSON.stringify(store)]).catch((err: any) => {
+        console.warn('[nominaService] Error guardando nomina_store en PostgreSQL:', err.message);
+      });
+    } catch (dbErr: any) {}
   }
 }
 

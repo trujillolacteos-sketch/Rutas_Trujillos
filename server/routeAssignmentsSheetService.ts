@@ -1,0 +1,288 @@
+import { getGoogleAccessToken } from './googleCredentials.ts';
+import fs from 'fs';
+
+const SPREADSHEET_ID = process.env.NEW_SPREADSHEET_ID || '1Qh14NXamdskjHWPQj2VaijhwBGPSvSaPl2d76fEvElE';
+const SHEET_NAME = 'Asignacion_Rutas';
+
+export const ASSIGNMENT_HEADERS = [
+  'ID Ruta',
+  'Nombre Ruta',
+  'Chofer Asignado (RH)',
+  'Sueldo Base ($)',
+  'Estatus Ruta',
+  'Última Modificación',
+  'Modificado Por'
+];
+
+/**
+ * Sanitiza texto para evitar inyecciones de fórmulas en celdas de Google Sheets
+ */
+function sanitizeCell(val: any): string {
+  if (val === null || val === undefined) return '';
+  const str = String(val).trim();
+  if (str.startsWith('+') || str.startsWith('=')) {
+    return `'${str}`;
+  }
+  return str;
+}
+
+/**
+ * Verifica o crea la pestaña 'Asignacion_Rutas' en Google Sheets con encabezados formateados.
+ */
+async function ensureSheetExists(token: string): Promise<{ exists: boolean; sheetId?: number }> {
+  try {
+    const metaRes = await fetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${SPREADSHEET_ID}?fields=sheets.properties`,
+      { headers: { Authorization: `Bearer ${token}` } }
+    );
+    const meta: any = await metaRes.json();
+    const sheetObj = (meta.sheets || []).find((s: any) => s.properties?.title === SHEET_NAME);
+
+    if (sheetObj) {
+      return { exists: true, sheetId: sheetObj.properties?.sheetId };
+    }
+
+    console.log(`[routeAssignments] Creando pestaña '${SHEET_NAME}' en Google Sheets...`);
+    const addRes = await fetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${SPREADSHEET_ID}:batchUpdate`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          requests: [
+            {
+              addSheet: {
+                properties: {
+                  title: SHEET_NAME,
+                  gridProperties: { rowCount: 50, columnCount: 10, frozenRowCount: 1 }
+                }
+              }
+            }
+          ]
+        })
+      }
+    );
+
+    if (!addRes.ok) {
+      console.error('[routeAssignments] Error creando pestaña:', await addRes.text());
+      return { exists: false };
+    }
+
+    const addData = await addRes.json();
+    const newSheetId = addData?.replies?.[0]?.addSheet?.properties?.sheetId;
+
+    // Escribir fila de encabezados
+    await fetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${SPREADSHEET_ID}/values/'${SHEET_NAME}'!A1:G1?valueInputOption=USER_ENTERED`,
+      {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ values: [ASSIGNMENT_HEADERS] })
+      }
+    );
+
+    // Formatear encabezados en verde esmeralda
+    if (newSheetId !== undefined) {
+      await fetch(
+        `https://sheets.googleapis.com/v4/spreadsheets/${SPREADSHEET_ID}:batchUpdate`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({
+            requests: [
+              {
+                repeatCell: {
+                  range: {
+                    sheetId: newSheetId,
+                    startRowIndex: 0,
+                    endRowIndex: 1,
+                    startColumnIndex: 0,
+                    endColumnIndex: ASSIGNMENT_HEADERS.length
+                  },
+                  cell: {
+                    userEnteredFormat: {
+                      backgroundColor: { red: 0.05, green: 0.45, blue: 0.35 },
+                      textFormat: { bold: true, foregroundColor: { red: 1, green: 1, blue: 1 } },
+                      horizontalAlignment: 'CENTER'
+                    }
+                  },
+                  fields: 'userEnteredFormat(backgroundColor,textFormat,horizontalAlignment)'
+                }
+              }
+            ]
+          })
+        }
+      ).catch(() => {});
+    }
+
+    return { exists: true, sheetId: newSheetId };
+  } catch (err: any) {
+    console.error('[routeAssignments] Error en ensureSheetExists:', err.message);
+    return { exists: false };
+  }
+}
+
+export interface RouteAssignmentItem {
+  routeId: string | number;
+  routeName: string;
+  empleadoNombre: string;
+  salarioBase?: number;
+  isDelivery?: boolean;
+  isAuthorized?: boolean;
+}
+
+/**
+ * Guarda las asignaciones fijas de choferes a rutas en la pestaña 'Asignacion_Rutas' de Google Sheets.
+ */
+export async function saveRouteAssignmentsToGoogleSheet(
+  assignments: RouteAssignmentItem[],
+  modifiedBy: string = 'Gerencia / Admin'
+): Promise<{ success: boolean; count: number; error?: string }> {
+  try {
+    const token = await getGoogleAccessToken();
+    if (!token) {
+      return { success: false, count: 0, error: 'Token de Google Sheets no disponible' };
+    }
+
+    await ensureSheetExists(token);
+
+    const nowStr = new Date().toLocaleString('es-MX', { timeZone: 'America/Mexico_City' });
+
+    const rows = assignments.map(a => {
+      const estatus = (a.isAuthorized !== false && a.isDelivery !== false) ? 'Activa' : 'Deshabilitada';
+      return [
+        String(a.routeId),
+        sanitizeCell(a.routeName),
+        sanitizeCell(a.empleadoNombre || '-- Sin chofer asignado --'),
+        a.salarioBase !== undefined ? Number(a.salarioBase) : 2200,
+        estatus,
+        nowStr,
+        sanitizeCell(modifiedBy)
+      ];
+    });
+
+    // 1. Limpiar datos previos
+    await fetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${SPREADSHEET_ID}/values/'${SHEET_NAME}'!A2:G50:clear`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json'
+        }
+      }
+    ).catch(() => {});
+
+    // 2. Reescribir encabezados
+    await fetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${SPREADSHEET_ID}/values/'${SHEET_NAME}'!A1:G1?valueInputOption=USER_ENTERED`,
+      {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ values: [ASSIGNMENT_HEADERS] })
+      }
+    );
+
+    // 3. Escribir filas
+    if (rows.length > 0) {
+      const writeRes = await fetch(
+        `https://sheets.googleapis.com/v4/spreadsheets/${SPREADSHEET_ID}/values/'${SHEET_NAME}'!A2:G${rows.length + 1}?valueInputOption=USER_ENTERED`,
+        {
+          method: 'PUT',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ values: rows })
+        }
+      );
+
+      if (!writeRes.ok) {
+        const err = await writeRes.text();
+        console.error('[routeAssignments] Error escribiendo en Google Sheets:', err);
+        return { success: false, count: 0, error: err };
+      }
+    }
+
+    console.log(`[routeAssignments] ✅ ${rows.length} asignaciones de rutas fijadas y respaldadas en Google Sheets.`);
+    return { success: true, count: rows.length };
+  } catch (err: any) {
+    console.error('[routeAssignments] Error en saveRouteAssignmentsToGoogleSheet:', err.message);
+    return { success: false, count: 0, error: err.message };
+  }
+}
+
+/**
+ * Carga las asignaciones fijas de choferes desde la pestaña 'Asignacion_Rutas' de Google Sheets.
+ */
+export async function loadRouteAssignmentsFromGoogleSheet(): Promise<{
+  routeEmployees: Record<string, string>;
+  baseSalaries: Record<string, number>;
+} | null> {
+  try {
+    const token = await getGoogleAccessToken();
+    if (!token) return null;
+
+    const res = await fetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${SPREADSHEET_ID}/values/'${SHEET_NAME}'!A2:G50`,
+      { headers: { Authorization: `Bearer ${token}` } }
+    );
+    if (!res.ok) return null;
+
+    const data: any = await res.json();
+    const rows = data.values || [];
+    if (rows.length === 0) return null;
+
+    const routeEmployees: Record<string, string> = {};
+    const baseSalaries: Record<string, number> = {};
+
+    for (const r of rows) {
+      const routeId = (r[0] || '').trim();
+      const routeName = (r[1] || '').trim();
+      let empNombre = (r[2] || '').trim();
+      const salBase = parseFloat(r[3]);
+
+      if (empNombre === '-- Sin chofer asignado --' || empNombre === 'Sin chofer') {
+        empNombre = '';
+      }
+
+      if (routeId) {
+        const numId = routeId.replace(/\D/g, '');
+        if (empNombre) {
+          routeEmployees[routeId] = empNombre;
+          if (routeName) routeEmployees[routeName] = empNombre;
+          if (numId) {
+            routeEmployees[numId] = empNombre;
+            routeEmployees[`Ruta ${numId}`] = empNombre;
+          }
+        }
+        if (!isNaN(salBase) && salBase > 0) {
+          baseSalaries[routeId] = salBase;
+          if (routeName) baseSalaries[routeName] = salBase;
+          if (numId) {
+            baseSalaries[numId] = salBase;
+            baseSalaries[`Ruta ${numId}`] = salBase;
+          }
+        }
+      }
+    }
+
+    console.log(`[routeAssignments] Se recuperaron ${Object.keys(routeEmployees).length} asignaciones de rutas desde Google Sheets.`);
+    return { routeEmployees, baseSalaries };
+  } catch (err: any) {
+    console.error('[routeAssignments] Error leyendo Asignacion_Rutas de Google Sheets:', err.message);
+    return null;
+  }
+}
