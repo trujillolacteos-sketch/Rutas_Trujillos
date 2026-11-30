@@ -1,6 +1,5 @@
 import fs from 'fs';
 import path from 'path';
-import { pool } from '../src/db/index.ts';
 import { getGoogleAccessToken } from './googleCredentials.ts';
 import { loadLocalRH, getEmpleadosActivosRH, normalizeEmployeeName, EmpleadoRH } from './rhService.ts';
 import { loadStore as loadChecadasStore, SemanaChecadas, EmpleadoChecada, getWeekDetails } from './checadasService.ts';
@@ -444,20 +443,6 @@ export function saveNominaStore(store: NominaStore): void {
     fs.writeFileSync(getStorePath(), JSON.stringify(store, null, 2), 'utf-8');
   } catch (err) {
     console.error('[nominaService] Error guardando nomina_store.json:', err);
-  }
-
-  // Persistir en PostgreSQL para que no se pierda al reiniciar o redeplegar en Render
-  if (process.env.DATABASE_URL) {
-    try {
-      pool.query(`
-        INSERT INTO app_state (key, data, updated_at)
-        VALUES ('nomina_store', $1, NOW())
-        ON CONFLICT (key) DO UPDATE
-        SET data = EXCLUDED.data, updated_at = NOW();
-      `, [JSON.stringify(store)]).catch((err: any) => {
-        console.warn('[nominaService] Error guardando nomina_store en PostgreSQL:', err.message);
-      });
-    } catch (dbErr: any) {}
   }
 }
 
@@ -1111,7 +1096,8 @@ export function getNominaRutas(semanaNumOrId?: string | number): NominaRutaItem[
   // Cargar colaboradores de RH
   let rhActivos: EmpleadoRH[] = [];
   try {
-    rhActivos = getEmpleadosActivosRH();
+    const allRH = loadLocalRH();
+    rhActivos = Array.isArray(allRH) ? allRH.filter(e => (e.estatus || '').trim().toUpperCase() === 'ACTIVO') : [];
   } catch (e) {
     console.error('[getNominaRutas] Error cargando RH:', e);
   }
