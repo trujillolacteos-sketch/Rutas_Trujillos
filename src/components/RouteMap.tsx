@@ -1,8 +1,9 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useRef } from 'react';
 import { MapContainer, TileLayer, Marker, Popup, Polyline, Circle, useMap } from 'react-leaflet';
 import L from 'leaflet';
 import 'leaflet-routing-machine';
 import { PlannedVisit } from '../types';
+import { Navigation } from 'lucide-react';
 
 // Fix for default marker icons in Leaflet with React
 delete (L.Icon.Default.prototype as any)._getIconUrl;
@@ -41,20 +42,116 @@ function getDistance(lat1: number, lon1: number, lat2: number, lon2: number): nu
   return R * c;
 }
 
-// Component to handle map centering
-function MapUpdater({ center, zoom }: { center: [number, number] | null, zoom: number }) {
+/**
+ * Determina el nivel de zoom dinámico del visor según velocidad y distancia al destino:
+ * - Alta velocidad (> 80 km/h en autopista/carretera): se abre el visor (zoom 14.0) para tener visión panorámica y anticipar curvas/cruces.
+ * - Vía rápida / libramiento (60 a 80 km/h): zoom 15.0.
+ * - Avenida principal (40 a 60 km/h): zoom 16.0.
+ * - Calle urbana / colonia (20 a 40 km/h): zoom 17.0.
+ * - Baja velocidad (8 a 20 km/h): zoom 17.5.
+ * - Muy despacio (< 8 km/h) o detenido frente a clientes: zoom 18.5 (acercamiento máximo para que los clientes amontonados se separen claramente, se distinga el destino y la ruta).
+ * - Prioridad por proximidad al destino: si está a menos de 80m, zoom 18.5; si está a menos de 180m, zoom 18.0.
+ */
+export function calculateAdaptiveZoom(
+  speedKmh: number,
+  distanceToDestinationMeters?: number | null
+): number {
+  if (distanceToDestinationMeters !== null && distanceToDestinationMeters !== undefined && distanceToDestinationMeters > 0) {
+    if (distanceToDestinationMeters <= 80) return 18.5;
+    if (distanceToDestinationMeters <= 180) return 18.0;
+  }
+
+  if (speedKmh > 80) {
+    return 14.0;
+  } else if (speedKmh > 60) {
+    return 15.0;
+  } else if (speedKmh > 40) {
+    return 16.0;
+  } else if (speedKmh > 20) {
+    return 17.0;
+  } else if (speedKmh > 8) {
+    return 17.5;
+  } else {
+    return 18.5;
+  }
+}
+
+// Component to handle dynamic map centering & speed-adaptive zoom
+function MapUpdater({ 
+  center, 
+  targetZoom,
+  isUserInteracting,
+  setIsUserInteracting 
+}: { 
+  center: [number, number] | null;
+  targetZoom: number;
+  isUserInteracting: boolean;
+  setIsUserInteracting: (val: boolean) => void;
+}) {
   const map = useMap();
-  const isFirstRef = React.useRef(true);
+  const isFirstRef = useRef(true);
+  const lastTargetZoomRef = useRef(targetZoom);
+  const userInteractedTimeoutRef = useRef<any>(null);
+
+  // Detectar interacción manual del usuario (arrastre o pellizco para zoom)
   useEffect(() => {
-    if (center) {
-      if (isFirstRef.current) {
-        map.setView(center, zoom);
-        isFirstRef.current = false;
-      } else {
-        map.panTo(center, { animate: true, duration: 1 });
+    const handleUserInteractionStart = () => {
+      setIsUserInteracting(true);
+      if (userInteractedTimeoutRef.current) {
+        clearTimeout(userInteractedTimeoutRef.current);
       }
+      // Reanuda el seguimiento automático tras 8 segundos sin interacción
+      userInteractedTimeoutRef.current = setTimeout(() => {
+        setIsUserInteracting(false);
+      }, 8000);
+    };
+
+    map.on('dragstart', handleUserInteractionStart);
+    map.on('zoomstart', (e: any) => {
+      if (e.originalEvent) {
+        handleUserInteractionStart();
+      }
+    });
+
+    return () => {
+      map.off('dragstart', handleUserInteractionStart);
+      if (userInteractedTimeoutRef.current) {
+        clearTimeout(userInteractedTimeoutRef.current);
+      }
+    };
+  }, [map, setIsUserInteracting]);
+
+  // Actualizar posición y zoom adaptativo dinámicamente
+  useEffect(() => {
+    if (!center) return;
+
+    if (isFirstRef.current) {
+      map.setView(center, targetZoom);
+      lastTargetZoomRef.current = targetZoom;
+      isFirstRef.current = false;
+      return;
     }
-  }, [center, zoom, map]);
+
+    // Si el usuario movió el mapa con sus dedos, pausar para no pelear con su mano
+    if (isUserInteracting) return;
+
+    const currentZoom = map.getZoom();
+    const zoomDiff = Math.abs(currentZoom - targetZoom);
+
+    // Si el cambio de zoom es perceptible (>= 0.4 niveles), usar flyTo suave
+    if (zoomDiff >= 0.4) {
+      map.flyTo(center, targetZoom, {
+        animate: true,
+        duration: 1.2,
+        easeLinearity: 0.25,
+      });
+      lastTargetZoomRef.current = targetZoom;
+    } else {
+      // Si el zoom no ha cambiado significativamente, desplazar suavemente
+      map.panTo(center, { animate: true, duration: 0.8 });
+    }
+  }, [center, targetZoom, isUserInteracting, map]);
+
   return null;
 }
 
@@ -272,10 +369,50 @@ interface RouteMapProps {
   userLocation: [number, number] | null;
   isMuted?: boolean;
   voiceVolume?: number;
+  userSpeed?: number | null;
 }
 
-export default function RouteMap({ visits, activeVisit, userLocation, isMuted, voiceVolume }: RouteMapProps) {
+export default function RouteMap({ 
+  visits, 
+  activeVisit, 
+  userLocation, 
+  isMuted, 
+  voiceVolume,
+  userSpeed 
+}: RouteMapProps) {
   const [center, setCenter] = useState<[number, number]>([20.659698, -103.349609]); // Default Guadalajara
+  const [isUserInteracting, setIsUserInteracting] = useState(false);
+  const [internalSpeed, setInternalSpeed] = useState<number>(0);
+  const lastLocationRef = useRef<{ lat: number; lng: number; time: number } | null>(null);
+
+  // Estimación interna de velocidad como respaldo en caso de que userSpeed sea nulo
+  useEffect(() => {
+    if (!userLocation) return;
+    const now = Date.now();
+    if (lastLocationRef.current) {
+      const dt = (now - lastLocationRef.current.time) / 1000;
+      if (dt > 0.4 && dt < 45) {
+        const d = getDistance(lastLocationRef.current.lat, lastLocationRef.current.lng, userLocation[0], userLocation[1]);
+        if (d >= 2) {
+          const spd = (d / dt) * 3.6;
+          setInternalSpeed(spd);
+        } else {
+          setInternalSpeed(0);
+        }
+      }
+    }
+    lastLocationRef.current = { lat: userLocation[0], lng: userLocation[1], time: now };
+  }, [userLocation]);
+
+  const effectiveSpeed = userSpeed !== undefined && userSpeed !== null ? userSpeed : internalSpeed;
+
+  // Distancia restante al destino activo
+  const distanceToDestination = (activeVisit && activeVisit.lat !== 0 && activeVisit.lng !== 0 && userLocation)
+    ? getDistance(userLocation[0], userLocation[1], activeVisit.lat, activeVisit.lng)
+    : null;
+
+  // Nivel de zoom calculado adaptativamente (abre en velocidad alta, acerca en velocidad baja)
+  const targetZoom = calculateAdaptiveZoom(effectiveSpeed, distanceToDestination);
 
   useEffect(() => {
     if (activeVisit && activeVisit.lat !== 0 && activeVisit.lng !== 0) {
@@ -297,69 +434,130 @@ export default function RouteMap({ visits, activeVisit, userLocation, isMuted, v
   const polylineColors = ['#94a3b8', '#818cf8', '#34d399', '#fbbf24', '#f87171', '#c084fc'];
 
   return (
-    <MapContainer center={center} zoom={13} className="w-full h-full z-0">
-      <TileLayer
-        attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
-        url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
-      />
-      
-      <MapUpdater center={userLocation || center} zoom={14} />
-
-      {/* Polylines faintly connecting the sequence of visits per route */}
-      {Object.entries(groupedVisits).map(([routeId, coords], index) => (
-        <Polyline 
-          key={`route-${routeId}`}
-          positions={coords} 
-          color={polylineColors[index % polylineColors.length]} 
-          weight={2} 
-          opacity={0.6} 
-          dashArray="4, 8" 
+    <div className="relative w-full h-full">
+      <MapContainer 
+        center={center} 
+        zoom={14} 
+        zoomSnap={0.5}
+        zoomDelta={0.5}
+        className="w-full h-full z-0"
+      >
+        <TileLayer
+          attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+          url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
+          maxZoom={19}
         />
-      ))}
-
-      {/* Individual turn-by-turn route to the active visit */}
-      {activeVisit && activeVisit.lat !== 0 && activeVisit.lng !== 0 && userLocation && (
-        <RoutingMachine start={userLocation} end={[activeVisit.lat, activeVisit.lng]} isMuted={isMuted} voiceVolume={voiceVolume} />
-      )}
-
-      {/* Geofence for active visit */}
-      {activeVisit && activeVisit.lat !== 0 && activeVisit.lng !== 0 && (
-        <Circle 
-          center={[activeVisit.lat, activeVisit.lng]} 
-          radius={100} // 100 meters
-          pathOptions={{ color: '#10b981', fillColor: '#10b981', fillOpacity: 0.2, weight: 2 }}
-        />
-      )}
-
-      {/* Markers for visits */}
-      {visits.map((visit, index) => {
-        if (visit.lat === 0 || visit.lng === 0) return null;
         
-        let icon = greyIcon;
-        if (visit.status === 'PENDIENTE') {
-          icon = visit.id === activeVisit?.id ? blueIcon : redIcon;
-        } else if (visit.status === 'SURTIDO' || visit.status === 'VISITADO') {
-          icon = greenIcon;
-        }
+        <MapUpdater 
+          center={userLocation || center} 
+          targetZoom={targetZoom}
+          isUserInteracting={isUserInteracting}
+          setIsUserInteracting={setIsUserInteracting}
+        />
 
-        return (
-          <Marker key={visit.id} position={[visit.lat, visit.lng]} icon={icon}>
+        {/* Polylines faintly connecting the sequence of visits per route */}
+        {Object.entries(groupedVisits).map(([routeId, coords], index) => (
+          <Polyline 
+            key={`route-${routeId}`}
+            positions={coords} 
+            color={polylineColors[index % polylineColors.length]} 
+            weight={2} 
+            opacity={0.6} 
+            dashArray="4, 8" 
+          />
+        ))}
+
+        {/* Individual turn-by-turn route to the active visit */}
+        {activeVisit && activeVisit.lat !== 0 && activeVisit.lng !== 0 && userLocation && (
+          <RoutingMachine start={userLocation} end={[activeVisit.lat, activeVisit.lng]} isMuted={isMuted} voiceVolume={voiceVolume} />
+        )}
+
+        {/* Geofence for active visit */}
+        {activeVisit && activeVisit.lat !== 0 && activeVisit.lng !== 0 && (
+          <Circle 
+            center={[activeVisit.lat, activeVisit.lng]} 
+            radius={100} // 100 meters
+            pathOptions={{ color: '#10b981', fillColor: '#10b981', fillOpacity: 0.2, weight: 2 }}
+          />
+        )}
+
+        {/* Markers for visits */}
+        {visits.map((visit, index) => {
+          if (visit.lat === 0 || visit.lng === 0) return null;
+          
+          let icon = greyIcon;
+          const isActive = visit.id === activeVisit?.id;
+          if (visit.status === 'PENDIENTE') {
+            icon = isActive ? blueIcon : redIcon;
+          } else if (visit.status === 'SURTIDO' || visit.status === 'VISITADO') {
+            icon = greenIcon;
+          }
+
+          return (
+            <Marker 
+              key={visit.id} 
+              position={[visit.lat, visit.lng]} 
+              icon={icon}
+              zIndexOffset={isActive ? 1000 : 1}
+            >
+              <Popup>
+                <div className="font-bold">{index + 1}. {visit.clientName}</div>
+                <div className="text-xs text-gray-500">{visit.status}</div>
+                {isActive && (
+                  <div className="text-xs font-bold text-blue-600 mt-1">🎯 Destino Actual</div>
+                )}
+              </Popup>
+            </Marker>
+          );
+        })}
+
+        {/* User Location Marker */}
+        {userLocation && (
+          <Marker position={userLocation} icon={goldIcon} zIndexOffset={1200}>
             <Popup>
-              <div className="font-bold">{index + 1}. {visit.clientName}</div>
-              <div className="text-xs text-gray-500">{visit.status}</div>
+              <div className="font-bold text-center">
+                🚗 Tu Vehículo
+                <div className="text-xs text-slate-500 font-normal mt-0.5">
+                  Velocidad: {Math.round(effectiveSpeed)} km/h
+                </div>
+              </div>
             </Popup>
           </Marker>
-        );
-      })}
+        )}
+      </MapContainer>
 
-      {/* User Location Marker */}
+      {/* Indicador visual flotante de velocidad y modo de zoom adaptativo */}
       {userLocation && (
-        <Marker position={userLocation} icon={goldIcon}>
-          <Popup>
-            <div className="font-bold">Tu Ubicación</div>
-          </Popup>
-        </Marker>
+        <div className="absolute top-3 right-3 z-[999] pointer-events-none flex flex-col items-end gap-1">
+          <div className="bg-slate-900/90 backdrop-blur-md text-white px-3 py-1.5 rounded-2xl shadow-xl border border-slate-700/60 flex items-center gap-2">
+            <span className={`w-2 h-2 rounded-full ${effectiveSpeed > 10 ? 'bg-emerald-400 animate-pulse' : 'bg-blue-400'}`}></span>
+            <span className="text-xs font-mono font-bold tracking-tight">
+              {Math.round(effectiveSpeed)} <span className="text-[10px] text-slate-300">km/h</span>
+            </span>
+            <span className="text-[10px] text-slate-300 font-medium border-l border-slate-700 pl-2">
+              {effectiveSpeed > 75 
+                ? '🔭 Carretera (Abierto)' 
+                : effectiveSpeed > 40 
+                ? '🚗 Vía Rápida' 
+                : effectiveSpeed > 15 
+                ? '🏘️ Urbano' 
+                : '🔍 Detalle Clientes'}
+            </span>
+          </div>
+        </div>
       )}
-    </MapContainer>
+
+      {/* Botón flotante para recentrar cuando el usuario arrastra el mapa manualmente */}
+      {isUserInteracting && userLocation && (
+        <button
+          onClick={() => setIsUserInteracting(false)}
+          className="absolute bottom-6 right-4 z-[999] bg-blue-600 hover:bg-blue-700 text-white px-4 py-2.5 rounded-full shadow-2xl flex items-center gap-2 text-xs font-bold transition-all transform active:scale-95 animate-in fade-in"
+          title="Recentrar en vehículo y reanudar zoom automático"
+        >
+          <Navigation className="w-4 h-4 fill-white" />
+          <span>Recentrar en Vehículo</span>
+        </button>
+      )}
+    </div>
   );
 }

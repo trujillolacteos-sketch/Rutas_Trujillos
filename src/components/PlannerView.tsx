@@ -36,6 +36,9 @@ export default function PlannerView({ state, role, user, setState }: { state: Ap
   const [selectedRoute, setSelectedRoute] = useState<number | null>(initialRouteId);
   const [selectedCity, setSelectedCity] = useState<string>("Todas");
   const [userLocation, setUserLocation] = useState<[number, number] | null>(null);
+  const [userSpeed, setUserSpeed] = useState<number>(0);
+  const speedSamplesRef = useRef<number[]>([]);
+  const lastPosTimeRef = useRef<{ lat: number; lng: number; time: number } | null>(null);
   const [distanceToNext, setDistanceToNext] = useState<number | null>(null);
   const [locationError, setLocationError] = useState<string | null>(null);
   const [routeStarted, setRouteStarted] = useState<boolean>(false);
@@ -277,6 +280,42 @@ export default function PlannerView({ state, role, user, setState }: { state: Ap
           const coords: [number, number] = [position.coords.latitude, position.coords.longitude];
           setUserLocation(coords);
 
+          // Cálculo y suavizado de velocidad del vehículo
+          const now = position.timestamp || Date.now();
+          let instantSpeedKmh = 0;
+
+          if (position.coords.speed !== null && position.coords.speed !== undefined && !isNaN(position.coords.speed) && position.coords.speed >= 0) {
+            instantSpeedKmh = position.coords.speed * 3.6;
+          } else if (lastPosTimeRef.current) {
+            const dt = (now - lastPosTimeRef.current.time) / 1000;
+            if (dt > 0.4 && dt < 45) {
+              const distMeters = getDistance(
+                lastPosTimeRef.current.lat,
+                lastPosTimeRef.current.lng,
+                coords[0],
+                coords[1]
+              );
+              if (distMeters >= 2.5) {
+                instantSpeedKmh = (distMeters / dt) * 3.6;
+              }
+            }
+          }
+
+          speedSamplesRef.current.push(instantSpeedKmh);
+          if (speedSamplesRef.current.length > 3) {
+            speedSamplesRef.current.shift();
+          }
+          const smoothedSpeed = Math.round(
+            speedSamplesRef.current.reduce((a, b) => a + b, 0) / speedSamplesRef.current.length
+          );
+          setUserSpeed(smoothedSpeed);
+
+          lastPosTimeRef.current = {
+            lat: coords[0],
+            lng: coords[1],
+            time: now,
+          };
+
           if (activeVisit && activeVisit.lat !== 0 && activeVisit.lng !== 0) {
             const dist = getDistance(coords[0], coords[1], activeVisit.lat, activeVisit.lng);
             setDistanceToNext(dist);
@@ -300,7 +339,7 @@ export default function PlannerView({ state, role, user, setState }: { state: Ap
           }
           setLocationError(errorMsg);
         },
-        { enableHighAccuracy: false, maximumAge: 30000, timeout: 20000 }
+        { enableHighAccuracy: true, maximumAge: 2000, timeout: 15000 }
       );
     } catch (err) {
       console.warn("Exception calling watchPosition:", err);
@@ -684,7 +723,12 @@ export default function PlannerView({ state, role, user, setState }: { state: Ap
               <Navigation className="w-5 h-5 text-white" />
             </div>
             <div>
-              <h2 className="font-bold text-base sm:text-lg leading-tight">Navegación Activa</h2>
+              <div className="flex items-center gap-2">
+                <h2 className="font-bold text-base sm:text-lg leading-tight">Navegación Activa</h2>
+                <span className="text-[11px] font-mono font-bold bg-slate-800 text-emerald-400 px-2 py-0.5 rounded-full border border-slate-700">
+                  {Math.round(userSpeed)} km/h
+                </span>
+              </div>
               <p className="text-slate-400 text-xs truncate max-w-[200px] sm:max-w-xs">
                 {activeVisit ? `Destino: ${activeVisit.clientName}` : 'Sigue la ruta marcada'}
               </p>
@@ -727,6 +771,7 @@ export default function PlannerView({ state, role, user, setState }: { state: Ap
             activeVisit={activeVisit}
             isMuted={isMuted}
             voiceVolume={voiceVolume}
+            userSpeed={userSpeed}
           />
           {activeVisit && (
             <div className="absolute bottom-4 sm:bottom-6 left-1/2 -translate-x-1/2 z-[1000] w-full max-w-lg px-3 sm:px-4">
@@ -877,7 +922,7 @@ export default function PlannerView({ state, role, user, setState }: { state: Ap
         {/* Map Area */}
         <div className="w-full lg:w-2/3 h-[40vh] min-h-[300px] lg:h-full bg-slate-200 rounded-3xl overflow-hidden relative shadow-sm border border-slate-200 flex flex-col">
           <div className="flex-1 w-full h-full relative">
-            <RouteMap visits={filteredVisits} activeVisit={activeVisit} userLocation={userLocation} isMuted={isMuted} voiceVolume={voiceVolume} />
+            <RouteMap visits={filteredVisits} activeVisit={activeVisit} userLocation={userLocation} isMuted={isMuted} voiceVolume={voiceVolume} userSpeed={userSpeed} />
           </div>
 
           {activeVisit && (
