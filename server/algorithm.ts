@@ -388,6 +388,18 @@ export async function generateMasterPlan(existingRoutes = [], clientOverrides = 
   const r3Route = getRouteForName('Ruta 3', 2);
   const r4Route = getRouteForName('Ruta 4', 3);
 
+  // Mapear afinidad de cuadrantes radiales de San Juan a rutas:
+  // Norte (315° a 45°) -> Ruta 1
+  // Sur (135° a 225°) -> Ruta 2
+  // Oeste (225° a 315°) -> Ruta 3
+  // Este (45° a 135°) -> Ruta 4
+  function getPreferredRouteForBearing(bearing: number): any {
+    if (bearing >= 315 || bearing < 45) return r1Route;
+    if (bearing >= 135 && bearing < 225) return r2Route;
+    if (bearing >= 225 && bearing < 315) return r3Route;
+    return r4Route;
+  }
+
   // Helper para resolver la ruta de una zona en un día específico (soporta routePerDay)
   function resolveRouteForZoneDay(zOverride: any, dayName: string, fallbackRoute: any) {
     if (zOverride) {
@@ -403,6 +415,34 @@ export async function generateMasterPlan(existingRoutes = [], clientOverrides = 
       }
     }
     return fallbackRoute;
+  }
+
+  // Helper para verificar si un cliente tiene ruta o zona específica asignada
+  function resolveSpecificRoute(c: any, cOverride: any, zOverride: any, corridor: any, dayName: string): any {
+    if (c.permanentRouteId) {
+      const match = activeRoutes.find((r: any) => r.id === c.permanentRouteId);
+      if (match) return match;
+    }
+    if (cOverride.assignedRouteId) {
+      const match = activeRoutes.find((r: any) => r.id === cOverride.assignedRouteId);
+      if (match) return match;
+    }
+    if (zOverride) {
+      if (zOverride.routePerDay && zOverride.routePerDay[dayName] !== undefined && zOverride.routePerDay[dayName] !== null && zOverride.routePerDay[dayName] !== '') {
+        const rId = Number(zOverride.routePerDay[dayName]);
+        const match = activeRoutes.find((r: any) => r.id === rId);
+        if (match) return match;
+      }
+      if (zOverride.assignedRouteId !== undefined && zOverride.assignedRouteId !== null && zOverride.assignedRouteId !== '') {
+        const rId = Number(zOverride.assignedRouteId);
+        const match = activeRoutes.find((r: any) => r.id === rId);
+        if (match) return match;
+      }
+    }
+    if (corridor) {
+      return getRouteForName(corridor.targetName, 0);
+    }
+    return null;
   }
 
   // Matriz de visitas diarias por ruta: routeDailyVisits[routeId][dayIdx] = [clients...]
@@ -435,9 +475,16 @@ export async function generateMasterPlan(existingRoutes = [], clientOverrides = 
   }
 
   // 1. PRIORIDAD 1: CLIENTES CON DÍAS FIJOS INDIVIDUALES (permanentDays, assignedDays, permanentDay, assignedDay)
+  // Se dividen en dos grupos:
+  // a) Clientes con ZONA o RUTA priorizada (foráneos, corredores o asignaciones directas)
+  // b) Clientes LOCALES con días fijos (San Juan de los Lagos) -> se equilibran equitativamente entre las 4 rutas
+  const clientsWithFixedDaysZone: any[] = [];
+  const clientsWithFixedDaysLocal: any[] = [];
+
   validClients.forEach((c: any) => {
     const cOverride = clientOverrides[c.id] || {};
     const zOverride = getZoneOverride(zoneOverrides, c.city);
+    const corridor = getCorridorInfo(c.city);
 
     const explicitDays = (c.permanentDays && c.permanentDays.length > 0)
       ? c.permanentDays.filter((d: string) => DAYS.includes(d))
@@ -457,30 +504,86 @@ export async function generateMasterPlan(existingRoutes = [], clientOverrides = 
       targetDays = getSpacedDays(freq, targetDays[0]);
     }
 
+    const hasSpecificRoute = resolveSpecificRoute(c, cOverride, zOverride, corridor, targetDays[0]);
+    if (hasSpecificRoute) {
+      clientsWithFixedDaysZone.push({ client: c, targetDays, cOverride, zOverride, corridor });
+    } else {
+      clientsWithFixedDaysLocal.push({ client: c, targetDays, cOverride, zOverride });
+    }
+  });
+
+  // 1.1 Asignar clientes con zona/ruta priorizada
+  clientsWithFixedDaysZone.forEach(({ client: c, targetDays, cOverride, zOverride, corridor }) => {
     targetDays.forEach((dayName: string) => {
       const dIdx = DAYS.indexOf(dayName);
       if (dIdx === -1) return;
 
-      // Resolver ruta
-      let targetR: any = null;
-      if (c.permanentRouteId) {
-        targetR = activeRoutes.find((r: any) => r.id === c.permanentRouteId);
-      }
-      if (!targetR && cOverride.assignedRouteId) {
-        targetR = activeRoutes.find((r: any) => r.id === cOverride.assignedRouteId);
-      }
-      if (!targetR) {
-        const corridor = getCorridorInfo(c.city);
-        const fallbackR = corridor ? getRouteForName(corridor.targetName, 0) : r1Route;
-        targetR = resolveRouteForZoneDay(zOverride, dayName, fallbackR);
-      }
-      if (!targetR) targetR = r1Route;
-
+      const targetR = resolveSpecificRoute(c, cOverride, zOverride, corridor, dayName) || r1Route;
       routeDailyVisits[targetR.id][dIdx].push({
         ...c,
         assignedDay: dayName,
         assignedRouteId: targetR.id
       });
+    });
+    scheduledClientIds.add(c.id);
+  });
+
+  // 1.2 Equilibrar clientes locales con días fijos entre las rutas activas
+  clientsWithFixedDaysLocal.forEach(({ client: c }) => {
+    c.bearing = getBearing(SJ_CENTER.lat, SJ_CENTER.lng, c.lat || SJ_CENTER.lat, c.lng || SJ_CENTER.lng);
+  });
+
+  const orderedLocalFixed = nearestNeighborTSP(
+    clientsWithFixedDaysLocal.map((x: any) => x.client),
+    DEPOT.lat,
+    DEPOT.lng
+  );
+
+  orderedLocalFixed.forEach((c: any) => {
+    const item = clientsWithFixedDaysLocal.find((x: any) => x.client.id === c.id);
+    if (!item) return;
+    const targetDays = item.targetDays;
+    const dayIndices = targetDays.map((d: string) => DAYS.indexOf(d)).filter((i: number) => i !== -1);
+
+    let bestR = activeRoutes[0];
+    let minScore = Infinity;
+
+    activeRoutes.forEach((r: any) => {
+      let targetDaysLoad = 0;
+      let hasEmptyDay = false;
+      dayIndices.forEach((dIdx: number) => {
+        const count = routeDailyVisits[r.id][dIdx].length;
+        targetDaysLoad += count;
+        if (count === 0) hasEmptyDay = true;
+      });
+
+      const weeklyTotal = routeDailyVisits[r.id].reduce((acc: number, d: any[]) => acc + d.length, 0);
+
+      // Score: ponderar fuertemente la carga diaria en los días asignados + carga semanal
+      let score = targetDaysLoad * 4 + weeklyTotal;
+      if (hasEmptyDay) score -= 20;
+
+      // Bonificación geográfica por cuadrante radial
+      const prefR = getPreferredRouteForBearing(c.bearing || 0);
+      if (prefR && prefR.id === r.id) {
+        score -= 8;
+      }
+
+      if (score < minScore) {
+        minScore = score;
+        bestR = r;
+      }
+    });
+
+    targetDays.forEach((dayName: string) => {
+      const dIdx = DAYS.indexOf(dayName);
+      if (dIdx !== -1) {
+        routeDailyVisits[bestR.id][dIdx].push({
+          ...c,
+          assignedDay: dayName,
+          assignedRouteId: bestR.id
+        });
+      }
     });
 
     scheduledClientIds.add(c.id);
@@ -613,18 +716,6 @@ export async function generateMasterPlan(existingRoutes = [], clientOverrides = 
 
   // Ordenar pool flexible por proximidad geográfica continua
   const orderedFlexible = nearestNeighborTSP(flexiblePool, DEPOT.lat, DEPOT.lng);
-
-  // Mapear afinidad de cuadrantes radiales de San Juan a rutas:
-  // Norte (315° a 45°) -> Ruta 1
-  // Sur (135° a 225°) -> Ruta 2
-  // Oeste (225° a 315°) -> Ruta 3
-  // Este (45° a 135°) -> Ruta 4
-  function getPreferredRouteForBearing(bearing: number): any {
-    if (bearing >= 315 || bearing < 45) return r1Route;
-    if (bearing >= 135 && bearing < 225) return r2Route;
-    if (bearing >= 225 && bearing < 315) return r3Route;
-    return r4Route;
-  }
 
   orderedFlexible.forEach((c: any) => {
     const freq = Math.min(c.visitFrequency || 1, 3);
