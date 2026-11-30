@@ -39,6 +39,8 @@ export default function SettingsView({
   const [restoringEnc, setRestoringEnc] = useState(false);
   const [syncingDrive, setSyncingDrive] = useState(false);
   const [driveMsg, setDriveMsg] = useState("");
+  const [routeSavedMsg, setRouteSavedMsg] = useState("");
+  const [syncingRoutes, setSyncingRoutes] = useState(false);
 
   const handleSyncDriveNow = () => {
     try {
@@ -228,9 +230,41 @@ export default function SettingsView({
             r.id === id ? { ...r, [field]: newVal } : r,
           ),
         }));
+        const fieldLabel = field === "isAuthorized" ? "Autorización" : "Es de Reparto";
+        setRouteSavedMsg(`Ruta "${route.name}" guardada como ${newVal ? "Sí" : "No"} (${fieldLabel}). Pulsa "Guardar y Recalcular Rutas" para aplicar el cambio en el mapa.`);
       }
-    } catch (e) {
+    } catch (e: any) {
       if (e && e.message !== "Failed to fetch") console.error(e);
+      setRouteSavedMsg("Error al guardar: " + e.message);
+    }
+  };
+
+  const handleSaveAndRecalculateRoutes = async () => {
+    setSyncingRoutes(true);
+    setRouteSavedMsg("Guardando rutas y recalculando plan de visitas...");
+    try {
+      const res = await apiFetch("/api/sync", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          routes: state.routes,
+          clientOverrides: state.clientOverrides,
+          zoneOverrides: state.zoneOverrides,
+          disabledZones: state.disabledZones,
+        }),
+      });
+      const data = await res.json();
+      if (data.success && data.state) {
+        setState({ ...data.state, settings: state.settings });
+        setRouteSavedMsg("✅ ¡Rutas guardadas y mapa recalculado con éxito! Las visitas se redistribuyeron entre las rutas activas.");
+        setTimeout(() => setRouteSavedMsg(""), 6000);
+      } else {
+        setRouteSavedMsg("Error al recalcular: " + (data.error || "Desconocido"));
+      }
+    } catch (e: any) {
+      setRouteSavedMsg("Error de conexión: " + e.message);
+    } finally {
+      setSyncingRoutes(false);
     }
   };
 
@@ -328,11 +362,35 @@ export default function SettingsView({
               </tbody>
             </table>
           </div>
-          <p className="text-xs text-slate-400 mt-3 flex items-center gap-2">
-            <Info className="w-4 h-4" />
-            Los cambios se reflejarán en la próxima sincronización o recálculo
-            de rutas.
-          </p>
+
+          <div className="mt-4 p-4 bg-slate-50 border border-slate-200 rounded-2xl space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <div>
+                <p className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                  <Info className="w-4 h-4 text-blue-600 shrink-0" />
+                  ¿Cómo se guardan y aplican los cambios de rutas?
+                </p>
+                <p className="text-xs text-slate-500 mt-1 leading-relaxed">
+                  Al pulsar los botones <b>Sí / No</b>, el estado se guarda automáticamente en la base de datos. Para que las visitas del mapa y planificador se redistribuyan de inmediato excluyendo las rutas deshabilitadas, pulsa el botón:
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleSaveAndRecalculateRoutes}
+                disabled={syncingRoutes}
+                className="inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-blue-600 hover:bg-blue-700 active:scale-95 text-white rounded-xl text-xs font-bold transition-all shadow-sm disabled:opacity-50 shrink-0"
+              >
+                <RefreshCw className={`w-4 h-4 ${syncingRoutes ? "animate-spin" : ""}`} />
+                <span>{syncingRoutes ? "Recalculando rutas..." : "Guardar y Recalcular Rutas"}</span>
+              </button>
+            </div>
+            {routeSavedMsg && (
+              <div className={`p-3 rounded-xl text-xs font-bold flex items-center gap-2 animate-fadeIn ${routeSavedMsg.includes('Error') ? 'bg-rose-50 text-rose-800 border border-rose-200' : 'bg-emerald-50 text-emerald-800 border border-emerald-200'}`}>
+                {routeSavedMsg.includes('Error') ? <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" /> : <CheckCircle className="w-4 h-4 text-emerald-600 shrink-0" />}
+                <span>{routeSavedMsg}</span>
+              </div>
+            )}
+          </div>
         </div>
 
         <hr className="border-slate-100" />
