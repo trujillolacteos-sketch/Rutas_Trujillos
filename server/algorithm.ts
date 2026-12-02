@@ -1,4 +1,10 @@
 import { fetchClients, fetchRoutes, fetchRecentSales } from './odoo.ts';
+import {
+  buildMicrozoneClusters,
+  haversineMeters,
+  optimizeRouteOrderWithRoads,
+  RoadRouteMetrics
+} from './roadRoutingService.ts';
 export const DEPOT = { lat: 20.3831, lng: -99.9828 };
 export const DAYS = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
 
@@ -423,16 +429,12 @@ export async function generateMasterPlan(existingRoutes = [], clientOverrides = 
     return fallbackRoute;
   }
 
-  // Helper para verificar si un cliente tiene ruta o zona específica asignada
+  // Helper para verificar si un cliente tiene zona o ruta específica asignada
+  // JERARQUÍA ESTRICTA:
+  // 1. PRIORIDAD 1: Zona del cliente (zoneOverrides: routePerDay / assignedRouteId) SIEMPRE gana.
+  // 2. PRIORIDAD 2: Cliente fidelizado al 100% a una ruta (permanentRouteId / assignedRouteId).
+  // 3. PRIORIDAD 3: Corredor geográfico foráneo natural.
   function resolveSpecificRoute(c: any, cOverride: any, zOverride: any, corridor: any, dayName: string): any {
-    if (c.permanentRouteId) {
-      const match = activeRoutes.find((r: any) => r.id === c.permanentRouteId);
-      if (match) return match;
-    }
-    if (cOverride.assignedRouteId) {
-      const match = activeRoutes.find((r: any) => r.id === cOverride.assignedRouteId);
-      if (match) return match;
-    }
     if (zOverride) {
       if (zOverride.routePerDay && zOverride.routePerDay[dayName] !== undefined && zOverride.routePerDay[dayName] !== null && zOverride.routePerDay[dayName] !== '') {
         const rId = Number(zOverride.routePerDay[dayName]);
@@ -444,6 +446,14 @@ export async function generateMasterPlan(existingRoutes = [], clientOverrides = 
         const match = activeRoutes.find((r: any) => r.id === rId);
         if (match) return match;
       }
+    }
+    if (c.permanentRouteId) {
+      const match = activeRoutes.find((r: any) => r.id === c.permanentRouteId);
+      if (match) return match;
+    }
+    if (cOverride.assignedRouteId) {
+      const match = activeRoutes.find((r: any) => r.id === cOverride.assignedRouteId);
+      if (match) return match;
     }
     if (corridor) {
       return getRouteForName(corridor.targetName, 0);
@@ -534,22 +544,39 @@ export async function generateMasterPlan(existingRoutes = [], clientOverrides = 
     scheduledClientIds.add(c.id);
   });
 
-  // 1.2 Equilibrar clientes locales con días fijos entre las rutas activas
-  clientsWithFixedDaysLocal.forEach(({ client: c }) => {
-    c.bearing = getBearing(SJ_CENTER.lat, SJ_CENTER.lng, c.lat || SJ_CENTER.lat, c.lng || SJ_CENTER.lng);
+  // 1.2 Agrupar clientes locales con días fijos en MICROZONAS indivisibles (Rancherías + Colonias)
+  // Garantiza que NUNCA se manden 2 rutas distintas a la misma ranchería o colonia el mismo día.
+  const localItemById = new Map<number, any>();
+  clientsWithFixedDaysLocal.forEach((item: any) => {
+    item.client.bearing = getBearing(SJ_CENTER.lat, SJ_CENTER.lng, item.client.lat || SJ_CENTER.lat, item.client.lng || SJ_CENTER.lng);
+    localItemById.set(item.client.id, item);
   });
 
-  const orderedLocalFixed = nearestNeighborTSP(
+  const localMicrozones = buildMicrozoneClusters(
     clientsWithFixedDaysLocal.map((x: any) => x.client),
-    DEPOT.lat,
-    DEPOT.lng
+    SJ_CENTER
   );
 
-  orderedLocalFixed.forEach((c: any) => {
-    const item = clientsWithFixedDaysLocal.find((x: any) => x.client.id === c.id);
-    if (!item) return;
-    const targetDays = item.targetDays;
-    const dayIndices = targetDays.map((d: string) => DAYS.indexOf(d)).filter((i: number) => i !== -1);
+  // Ordenar microzonas: primero rancherías alejadas (más grandes primero), luego colonias urbanas (más grandes primero)
+  localMicrozones.sort((a, b) => {
+    if (a.isRemote !== b.isRemote) return a.isRemote ? -1 : 1;
+    return b.clients.length - a.clients.length;
+  });
+
+  localMicrozones.forEach((mz) => {
+    // Calcular qué días de la semana toca esta microzona y cuántas paradas aporta en cada día
+    const dayCounts: Record<number, number> = {};
+    mz.clients.forEach((c: any) => {
+      const item = localItemById.get(c.id);
+      if (!item) return;
+      item.targetDays.forEach((dayName: string) => {
+        const dIdx = DAYS.indexOf(dayName);
+        if (dIdx !== -1) dayCounts[dIdx] = (dayCounts[dIdx] || 0) + 1;
+      });
+    });
+
+    const mzDayIndices = Object.keys(dayCounts).map(Number);
+    const mzBearing = getBearing(SJ_CENTER.lat, SJ_CENTER.lng, mz.centerLat, mz.centerLng);
 
     let bestR = activeRoutes[0];
     let minScore = Infinity;
@@ -557,22 +584,42 @@ export async function generateMasterPlan(existingRoutes = [], clientOverrides = 
     activeRoutes.forEach((r: any) => {
       let targetDaysLoad = 0;
       let hasEmptyDay = false;
-      dayIndices.forEach((dIdx: number) => {
-        const count = routeDailyVisits[r.id][dIdx].length;
-        targetDaysLoad += count;
+      let minDistToExistingSameDay = Infinity;
+
+      mzDayIndices.forEach((dIdx: number) => {
+        const existingDayList = routeDailyVisits[r.id][dIdx];
+        const count = existingDayList.length;
+        targetDaysLoad += count * (dayCounts[dIdx] || 1);
         if (count === 0) hasEmptyDay = true;
+
+        // Revisar si esta ruta YA va cerca de esta microzona el mismo día
+        for (const ev of existingDayList) {
+          if (ev.lat && ev.lng) {
+            const dM = haversineMeters(mz.centerLat, mz.centerLng, ev.lat, ev.lng);
+            if (dM < minDistToExistingSameDay) minDistToExistingSameDay = dM;
+          }
+        }
       });
 
       const weeklyTotal = routeDailyVisits[r.id].reduce((acc: number, d: any[]) => acc + d.length, 0);
 
-      // Score: ponderar fuertemente la carga diaria en los días asignados + carga semanal
-      let score = targetDaysLoad * 4 + weeklyTotal;
-      if (hasEmptyDay) score -= 20;
+      // Score base: balance de carga diaria en los días afectados + carga semanal
+      let score = targetDaysLoad * 3.5 + weeklyTotal;
+      if (hasEmptyDay) score -= 25;
+
+      // Bonificación FUERTE si esta ruta ya atiende un punto muy cercano ese mismo día (evita 2 rutas en la misma ranchería/colonia)
+      if (mz.isRemote && minDistToExistingSameDay <= 2500) {
+        score -= 180;
+      } else if (!mz.isRemote && minDistToExistingSameDay <= 650) {
+        score -= 35;
+      } else if (!mz.isRemote && minDistToExistingSameDay <= 1200) {
+        score -= 12;
+      }
 
       // Bonificación geográfica por cuadrante radial
-      const prefR = getPreferredRouteForBearing(c.bearing || 0);
+      const prefR = getPreferredRouteForBearing(mzBearing);
       if (prefR && prefR.id === r.id) {
-        score -= 8;
+        score -= 14;
       }
 
       if (score < minScore) {
@@ -581,18 +628,23 @@ export async function generateMasterPlan(existingRoutes = [], clientOverrides = 
       }
     });
 
-    targetDays.forEach((dayName: string) => {
-      const dIdx = DAYS.indexOf(dayName);
-      if (dIdx !== -1) {
-        routeDailyVisits[bestR.id][dIdx].push({
-          ...c,
-          assignedDay: dayName,
-          assignedRouteId: bestR.id
-        });
-      }
+    // Asignar TODA la microzona completa a la misma ruta ganadora
+    mz.clients.forEach((c: any) => {
+      const item = localItemById.get(c.id);
+      if (!item) return;
+      item.targetDays.forEach((dayName: string) => {
+        const dIdx = DAYS.indexOf(dayName);
+        if (dIdx !== -1) {
+          routeDailyVisits[bestR.id][dIdx].push({
+            ...c,
+            microzone: mz.label,
+            assignedDay: dayName,
+            assignedRouteId: bestR.id
+          });
+        }
+      });
+      scheduledClientIds.add(c.id);
     });
-
-    scheduledClientIds.add(c.id);
   });
 
   // 2. PRIORIDAD 2: CLIENTES DE ZONAS CONFIGURADAS EN zoneOverrides (assignedDays, assignedDay, routePerDay)
@@ -708,77 +760,103 @@ export async function generateMasterPlan(existingRoutes = [], clientOverrides = 
   });
 
   // 4. PRIORIDAD 4: CLIENTES FLEXIBLES (SAN JUAN DE LOS LAGOS Y ZONAS RESTANTES)
-  // Water-Filling inteligente con SUPER-PRIORIDAD a slots con 0 visitas
+  // Agrupación por MICROZONAS indivisibles + Water-Filling inteligente con SUPER-PRIORIDAD a slots con 0 visitas
   // Garantiza:
-  // a) NINGUNA RUTA Y NINGÚN DÍA SE QUEDA CON 0 CLIENTES (incluyendo Miércoles y Jueves en Ruta 1)
-  // b) Balanceo equitativo de carga diaria y semanal entre rutas
-  // c) Continuidad geográfica por cuadrantes radiales de San Juan de los Lagos
+  // a) NINGUNA RUTA Y NINGÚN DÍA SE QUEDA CON 0 CLIENTES
+  // b) NINGUNA RANCHERÍA O COLONIA SE PARTE EN 2 RUTAS EL MISMO DÍA
+  // c) Balanceo equitativo de carga diaria y semanal entre rutas
   const flexiblePool = validClients.filter((c: any) => !scheduledClientIds.has(c.id));
 
-  // Asignar bearing radial para clientes locales
-  flexiblePool.forEach((c: any) => {
-    c.bearing = getBearing(SJ_CENTER.lat, SJ_CENTER.lng, c.lat, c.lng);
+  const flexibleMicrozones = buildMicrozoneClusters(flexiblePool, SJ_CENTER);
+  flexibleMicrozones.sort((a, b) => {
+    if (a.isRemote !== b.isRemote) return a.isRemote ? -1 : 1;
+    return b.clients.length - a.clients.length;
   });
 
-  // Ordenar pool flexible por proximidad geográfica continua
-  const orderedFlexible = nearestNeighborTSP(flexiblePool, DEPOT.lat, DEPOT.lng);
+  flexibleMicrozones.forEach((mz) => {
+    const mzBearing = getBearing(SJ_CENTER.lat, SJ_CENTER.lng, mz.centerLat, mz.centerLng);
+    const maxFreq = Math.min(Math.max(...mz.clients.map((c: any) => c.visitFrequency || 1)), 3);
 
-  orderedFlexible.forEach((c: any) => {
-    const freq = Math.min(c.visitFrequency || 1, 3);
-    const assignedDaysForClient: number[] = [];
+    // Elegir la mejor ruta + día principal para la microzona completa
+    let bestRouteId = activeRoutes[0].id;
+    let bestPrimaryDayIdx = 0;
+    let minScore = Infinity;
 
-    for (let visitNum = 0; visitNum < freq; visitNum++) {
-      let bestRouteId = activeRoutes[0].id;
-      let bestDayIdx = 0;
-      let minScore = Infinity;
+    activeRoutes.forEach((r: any) => {
+      const totalInRoute = routeDailyVisits[r.id].reduce((acc, d) => acc + d.length, 0);
+      for (let d = 0; d < 6; d++) {
+        const existingDayList = routeDailyVisits[r.id][d];
+        const currentDayLoad = existingDayList.length;
+        let score = currentDayLoad === 0 ? -10000 : (currentDayLoad * 3 + totalInRoute);
 
-      activeRoutes.forEach((r: any) => {
-        const totalInRoute = routeDailyVisits[r.id].reduce((acc, d) => acc + d.length, 0);
-
-        for (let d = 0; d < 6; d++) {
-          // No repetir el mismo día para el mismo cliente
-          if (assignedDaysForClient.includes(d)) continue;
-
-          const currentDayLoad = routeDailyVisits[r.id][d].length;
-          // SUPER-PRIORIDAD ABSOLUTA: si una ruta no tiene clientes en ese día, score es fuertemente negativo
-          let score = currentDayLoad === 0 ? -10000 : (currentDayLoad * 3 + totalInRoute);
-
-          // Bonificación por afinidad de cuadrante
-          const preferredR = getPreferredRouteForBearing(c.bearing || 0);
-          if (preferredR && preferredR.id === r.id) {
-            score -= 10;
-          }
-
-          if (score < minScore) {
-            minScore = score;
-            bestRouteId = r.id;
-            bestDayIdx = d;
+        // Proximidad a clientes ya asignados ese día en la misma ruta
+        let minDistM = Infinity;
+        for (const ev of existingDayList) {
+          if (ev.lat && ev.lng) {
+            const dm = haversineMeters(mz.centerLat, mz.centerLng, ev.lat, ev.lng);
+            if (dm < minDistM) minDistM = dm;
           }
         }
-      });
+        if (mz.isRemote && minDistM <= 2500) score -= 180;
+        else if (!mz.isRemote && minDistM <= 650) score -= 35;
 
-      assignedDaysForClient.push(bestDayIdx);
-      const chosenDayName = DAYS[bestDayIdx];
-      routeDailyVisits[bestRouteId][bestDayIdx].push({
-        ...c,
-        assignedDay: chosenDayName,
-        assignedRouteId: bestRouteId
-      });
-    }
+        const preferredR = getPreferredRouteForBearing(mzBearing);
+        if (preferredR && preferredR.id === r.id) {
+          score -= 12;
+        }
 
-    scheduledClientIds.add(c.id);
+        if (score < minScore) {
+          minScore = score;
+          bestRouteId = r.id;
+          bestPrimaryDayIdx = d;
+        }
+      }
+    });
+
+    const primaryDayName = DAYS[bestPrimaryDayIdx];
+    const spacedDays = getSpacedDays(maxFreq, primaryDayName);
+
+    mz.clients.forEach((c: any) => {
+      const cFreq = Math.min(c.visitFrequency || 1, spacedDays.length);
+      const cDays = spacedDays.slice(0, cFreq);
+      cDays.forEach((chosenDayName: string) => {
+        const dIdx = DAYS.indexOf(chosenDayName);
+        if (dIdx !== -1) {
+          routeDailyVisits[bestRouteId][dIdx].push({
+            ...c,
+            microzone: mz.label,
+            assignedDay: chosenDayName,
+            assignedRouteId: bestRouteId
+          });
+        }
+      });
+      scheduledClientIds.add(c.id);
+    });
   });
 
-  // 5. GENERACIÓN FINAL DE VISITAS CON OPTIMIZACIÓN TSP (2-OPT) POR RUTA Y POR DÍA
+  // 5. GENERACIÓN FINAL DE VISITAS CON OPTIMIZACIÓN ASIMÉTRICA POR VÍAS HABILITADAS (MODO HÍBRIDO OSRM)
   const allVisits: any[] = [];
+  const routeGeometries: Record<string, string> = {};
+  const routeMetrics: Record<string, RoadRouteMetrics> = {};
+  let osrmOptimizedCount = 0;
 
-  activeRoutes.forEach((route: any) => {
+  for (const route of activeRoutes) {
     for (let dayIdx = 0; dayIdx < 6; dayIdx++) {
       const clientsInDay = routeDailyVisits[route.id][dayIdx];
       if (clientsInDay.length === 0) continue;
 
       const actualDay = DAYS[dayIdx];
-      const orderedDay = nearestNeighborTSP(clientsInDay, DEPOT.lat, DEPOT.lng);
+      const optResult = await optimizeRouteOrderWithRoads(clientsInDay, DEPOT);
+      const orderedDay = optResult.ordered;
+      const geomKey = `${route.id}_${actualDay}`;
+
+      if (optResult.polyline) {
+        routeGeometries[geomKey] = optResult.polyline;
+      }
+      routeMetrics[geomKey] = optResult.metrics;
+      if (optResult.metrics.source === 'osrm') {
+        osrmOptimizedCount++;
+      }
 
       orderedDay.forEach((c: any, vIdx: number) => {
         const existingV = existingVisits.find((ev: any) => ev.clientId === c.id && ev.day === actualDay);
@@ -802,7 +880,7 @@ export async function generateMasterPlan(existingRoutes = [], clientOverrides = 
         });
       });
     }
-  });
+  }
 
   // 6. SINCRONIZAR ASIGNACIONES EN allClients PARA PERSISTENCIA
   allClients.forEach((mc: any) => {
@@ -823,6 +901,9 @@ export async function generateMasterPlan(existingRoutes = [], clientOverrides = 
     }
   }
 
-  addLog("success", "Planificador geográfico y por esfuerzo generado. Total visitas: " + allVisits.length);
-  return { clients: allClients, visits: allVisits, routes, logs };
+  addLog(
+    "success",
+    `Planificador por microzonas y vías reales (Modo Híbrido) generado. Visitas: ${allVisits.length} | Rutas-día con trazado vial OSRM: ${osrmOptimizedCount}`
+  );
+  return { clients: allClients, visits: allVisits, routes, logs, routeGeometries, routeMetrics };
 }

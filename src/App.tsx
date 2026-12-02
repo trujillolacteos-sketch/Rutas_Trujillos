@@ -1,5 +1,6 @@
 import React, { useEffect, useState, useRef } from 'react';
 import { apiFetch } from './lib/api';
+import { flushOfflineQueue, getOfflineQueue, getPendingVisitStatusMap } from './lib/offlineQueue';
 import { AppState, PlannedVisit, ClientData } from './types';
 import { Truck, Route, LayoutDashboard, Map, Map as MapIcon, Bell, Settings as SettingsIcon, LogOut, CheckCircle2, Navigation, AlertTriangle, RefreshCw, Users, Clock, DollarSign, BarChart3, Factory, ShoppingCart, Layers, Boxes, Activity, PackageCheck, Calculator, FileText, TrendingUp } from 'lucide-react';
 import { motion } from 'motion/react';
@@ -52,6 +53,32 @@ function App() {
   const [activeTab, setActiveTab] = useState<'dashboard' | 'planner' | 'alerts' | 'clientes' | 'settings' | 'reports' | 'sales_reports' | 'commissions' | 'zones' | 'production' | 'production_lines' | 'purchases' | 'supplies_inventory' | 'production_kpis' | 'production_forecast' | 'estado_resultados' | 'contabilidad' | 'recursos_humanos' | 'checadas' | 'nomina'>('dashboard');
   const [loading, setLoading] = useState(true);
   const [isOffline, setIsOffline] = useState(false);
+  const [pendingOfflineCount, setPendingOfflineCount] = useState<number>(() => getOfflineQueue().length);
+  const [syncingOfflineQueue, setSyncingOfflineQueue] = useState(false);
+
+  const syncOfflinePending = async () => {
+    const queueLen = getOfflineQueue().length;
+    if (queueLen === 0) return;
+    setSyncingOfflineQueue(true);
+    try {
+      const { syncedCount, remainingCount } = await flushOfflineQueue(apiFetch);
+      setPendingOfflineCount(remainingCount);
+      if (syncedCount > 0) {
+        fetchDelta();
+      }
+    } finally {
+      setSyncingOfflineQueue(false);
+    }
+  };
+
+  useEffect(() => {
+    const onQueueUpdate = (e: any) => {
+      const count = typeof e?.detail?.count === 'number' ? e.detail.count : getOfflineQueue().length;
+      setPendingOfflineCount(count);
+    };
+    window.addEventListener('offline-queue-updated', onQueueUpdate);
+    return () => window.removeEventListener('offline-queue-updated', onQueueUpdate);
+  }, []);
 
   const fetchData = () => {
     apiFetch('/api/data?t=' + Date.now(), { cache: 'no-store' })
@@ -62,10 +89,18 @@ function App() {
           setLoading(false);
           return;
         }
+        // Proteger cambios hechos sin conexión que aún estén en cola de recuperación
+        const pendingMap = getPendingVisitStatusMap();
+        if (Object.keys(pendingMap).length > 0 && Array.isArray(data.visits)) {
+          data.visits = data.visits.map((v: any) => pendingMap[v.id] ? { ...v, status: pendingMap[v.id] } : v);
+        }
         setState(data);
         localStorage.setItem('offline_state', JSON.stringify(data));
         setLoading(false);
         setIsOffline(false);
+        if (getOfflineQueue().length > 0) {
+          syncOfflinePending();
+        }
       })
       .catch(e => {
         if (e.message === 'Failed to fetch' || e.name === 'TypeError') {
@@ -88,13 +123,19 @@ function App() {
     apiFetch(`/api/data/delta?since=${since}&version=${currentVersion}`, { cache: 'no-store' })
       .then(r => r.json())
       .then(delta => {
+        if (delta?.error === 'Offline') {
+          setIsOffline(true);
+          return;
+        }
+        const pendingMap = getPendingVisitStatusMap();
         setState(prev => {
           const newVisits = [...prev.visits];
           if (delta.visits) {
              delta.visits.forEach((dv: any) => {
+               const protectedVisit = pendingMap[dv.id] ? { ...dv, status: pendingMap[dv.id] } : dv;
                const idx = newVisits.findIndex(v => v.id === dv.id);
-               if (idx >= 0) newVisits[idx] = dv;
-               else newVisits.push(dv);
+               if (idx >= 0) newVisits[idx] = protectedVisit;
+               else newVisits.push(protectedVisit);
              });
           }
           // Sincronizar trackingLogs (Mente Colmena en tiempo real)
@@ -118,6 +159,8 @@ function App() {
               users: delta.users || prev.users,
               settings: delta.settings || prev.settings,
               routes: delta.routes || prev.routes,
+              routeGeometries: delta.routeGeometries || prev.routeGeometries,
+              routeMetrics: delta.routeMetrics || prev.routeMetrics,
               disabledZones: delta.disabledZones || prev.disabledZones,
               clientOverrides: delta.clientOverrides || prev.clientOverrides,
               zoneOverrides: delta.zoneOverrides || prev.zoneOverrides,
@@ -136,6 +179,9 @@ function App() {
         });
         setLoading(false);
         setIsOffline(false);
+        if (getOfflineQueue().length > 0) {
+          syncOfflinePending();
+        }
       })
       .catch(e => {
         setIsOffline(true);
@@ -146,6 +192,7 @@ function App() {
     fetchData(); // initial full fetch
 
     const handleOnline = () => {
+      syncOfflinePending();
       fetchDelta();
     };
     window.addEventListener('online', handleOnline);
@@ -997,9 +1044,28 @@ function App() {
       {/* Main Content */}
       <div className="flex-1 overflow-auto bg-slate-50 relative">
         {isOffline && (
-          <div className="bg-amber-100 border-b border-amber-200 text-amber-800 px-4 py-2 flex items-center justify-center gap-2 text-sm font-medium">
-            <AlertTriangle className="w-4 h-4" />
-            Modo Sin Conexión - Mostrando datos guardados localmente
+          <div className="bg-amber-100 border-b border-amber-200 text-amber-900 px-4 py-2 flex flex-wrap items-center justify-center gap-2 text-xs sm:text-sm font-medium">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>
+              Modo Sin Conexión — Puedes seguir trabajando en ruta; tus entregas y ubicaciones se guardan localmente
+              {pendingOfflineCount > 0 ? ` (${pendingOfflineCount} por recuperar al volver señal)` : ''}.
+            </span>
+          </div>
+        )}
+        {!isOffline && pendingOfflineCount > 0 && (
+          <div className="bg-blue-50 border-b border-blue-200 text-blue-900 px-4 py-2 flex flex-wrap items-center justify-center gap-3 text-xs sm:text-sm font-medium">
+            <RefreshCw className={`w-4 h-4 shrink-0 ${syncingOfflineQueue ? 'animate-spin' : ''}`} />
+            <span>
+              Conexión restablecida: {pendingOfflineCount} registro(s) guardados sin conexión listos para sincronizar.
+            </span>
+            <button
+              type="button"
+              onClick={syncOfflinePending}
+              disabled={syncingOfflineQueue}
+              className="px-3 py-1 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-bold disabled:opacity-50"
+            >
+              {syncingOfflineQueue ? 'Recuperando...' : 'Recuperar ahora'}
+            </button>
           </div>
         )}
         <div className="p-4 md:p-8 max-w-6xl mx-auto min-h-full">

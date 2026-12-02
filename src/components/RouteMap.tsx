@@ -1,9 +1,45 @@
-import React, { useEffect, useState, useRef } from 'react';
+import React, { useEffect, useState, useRef, useMemo } from 'react';
 import { MapContainer, TileLayer, Marker, Popup, Polyline, Circle, useMap } from 'react-leaflet';
 import L from 'leaflet';
 import 'leaflet-routing-machine';
 import { PlannedVisit } from '../types';
 import { Navigation } from 'lucide-react';
+
+// Decodificador ligero de polilíneas OSRM (precisión 5) - 100% funcional sin conexión
+function decodePolyline(encoded: string): [number, number][] {
+  if (!encoded) return [];
+  const points: [number, number][] = [];
+  let index = 0;
+  const len = encoded.length;
+  let lat = 0;
+  let lng = 0;
+
+  while (index < len) {
+    let b: number;
+    let shift = 0;
+    let result = 0;
+    do {
+      b = encoded.charCodeAt(index++) - 63;
+      result |= (b & 0x1f) << shift;
+      shift += 5;
+    } while (b >= 0x20);
+    const dlat = (result & 1) !== 0 ? ~(result >> 1) : result >> 1;
+    lat += dlat;
+
+    shift = 0;
+    result = 0;
+    do {
+      b = encoded.charCodeAt(index++) - 63;
+      result |= (b & 0x1f) << shift;
+      shift += 5;
+    } while (b >= 0x20);
+    const dlng = (result & 1) !== 0 ? ~(result >> 1) : result >> 1;
+    lng += dlng;
+
+    points.push([lat / 1e5, lng / 1e5]);
+  }
+  return points;
+}
 
 // Fix for default marker icons in Leaflet with React
 delete (L.Icon.Default.prototype as any)._getIconUrl;
@@ -370,6 +406,15 @@ interface RouteMapProps {
   isMuted?: boolean;
   voiceVolume?: number;
   userSpeed?: number | null;
+  routeGeometries?: Record<string, string>;
+  routeMetrics?: Record<string, {
+    realDistanceKm: number;
+    realDurationMin: number;
+    linearDistanceKm: number;
+    source: 'osrm' | 'haversine';
+    stopsCount: number;
+  }>;
+  selectedDay?: string;
 }
 
 export default function RouteMap({ 
@@ -378,10 +423,14 @@ export default function RouteMap({
   userLocation, 
   isMuted, 
   voiceVolume,
-  userSpeed 
+  userSpeed,
+  routeGeometries,
+  routeMetrics,
+  selectedDay
 }: RouteMapProps) {
   const [center, setCenter] = useState<[number, number]>([20.659698, -103.349609]); // Default Guadalajara
   const [isUserInteracting, setIsUserInteracting] = useState(false);
+  const [showRoadGeometry, setShowRoadGeometry] = useState(true);
   const [internalSpeed, setInternalSpeed] = useState<number>(0);
   const lastLocationRef = useRef<{ lat: number; lng: number; time: number } | null>(null);
 
@@ -422,16 +471,62 @@ export default function RouteMap({
     }
   }, [activeVisit, visits]);
 
-  // Group visits by routeId to draw separate polylines
-  const groupedVisits: Record<number, [number, number][]> = {};
+  // Group visits by routeId to draw separate polylines (and resolve day per route)
+  const groupedVisits: Record<string, { routeId: number; day: string; coords: [number, number][] }> = {};
   visits.forEach(v => {
     if (v.lat !== 0 && v.lng !== 0) {
-      if (!groupedVisits[v.routeId]) groupedVisits[v.routeId] = [];
-      groupedVisits[v.routeId].push([v.lat, v.lng]);
+      const dayKey = selectedDay || v.day || '';
+      const groupKey = `${v.routeId}_${dayKey}`;
+      if (!groupedVisits[groupKey]) {
+        groupedVisits[groupKey] = { routeId: v.routeId, day: dayKey, coords: [] };
+      }
+      groupedVisits[groupKey].coords.push([v.lat, v.lng]);
     }
   });
 
-  const polylineColors = ['#94a3b8', '#818cf8', '#34d399', '#fbbf24', '#f87171', '#c084fc'];
+  // Decodificar geometrías viales reales cacheadas (100% offline-friendly)
+  const decodedRoadPaths = useMemo(() => {
+    const out: Record<string, [number, number][]> = {};
+    if (!routeGeometries) return out;
+    Object.keys(groupedVisits).forEach((gk) => {
+      const encoded = routeGeometries[gk];
+      if (encoded) {
+        const pts = decodePolyline(encoded);
+        if (pts.length > 1) out[gk] = pts;
+      }
+    });
+    return out;
+  }, [routeGeometries, visits, selectedDay]);
+
+  const hasAnyRoadGeom = Object.keys(decodedRoadPaths).length > 0;
+
+  // Resumen agregado de kilómetros reales y tiempo estimado para las rutas visibles
+  const visibleRoadSummary = useMemo(() => {
+    if (!routeMetrics) return null;
+    let totalKm = 0;
+    let totalMin = 0;
+    let matched = 0;
+    let isOsrm = false;
+    Object.keys(groupedVisits).forEach((gk) => {
+      const m = routeMetrics[gk];
+      if (m) {
+        totalKm += m.realDistanceKm || 0;
+        totalMin += m.realDurationMin || 0;
+        matched++;
+        if (m.source === 'osrm') isOsrm = true;
+      }
+    });
+    if (matched === 0) return null;
+    const hrs = Math.floor(totalMin / 60);
+    const mins = totalMin % 60;
+    return {
+      km: totalKm.toFixed(1),
+      timeStr: hrs > 0 ? `${hrs}h ${mins}m` : `${mins} min`,
+      isOsrm
+    };
+  }, [routeMetrics, visits, selectedDay]);
+
+  const polylineColors = ['#2563eb', '#059669', '#d97706', '#7c3aed', '#e11d48', '#0891b2'];
 
   return (
     <div className="relative w-full h-full">
@@ -455,17 +550,39 @@ export default function RouteMap({
           setIsUserInteracting={setIsUserInteracting}
         />
 
-        {/* Polylines faintly connecting the sequence of visits per route */}
-        {Object.entries(groupedVisits).map(([routeId, coords], index) => (
-          <Polyline 
-            key={`route-${routeId}`}
-            positions={coords} 
-            color={polylineColors[index % polylineColors.length]} 
-            weight={2} 
-            opacity={0.6} 
-            dashArray="4, 8" 
-          />
-        ))}
+        {/* Polylines: trazo real por vías habilitadas (cacheado para offline) con respaldo a línea directa */}
+        {Object.entries(groupedVisits).map(([groupKey, group], index) => {
+          const color = polylineColors[index % polylineColors.length];
+          const roadCoords = showRoadGeometry ? decodedRoadPaths[groupKey] : null;
+          if (roadCoords && roadCoords.length > 1) {
+            return (
+              <React.Fragment key={`road-${groupKey}`}>
+                <Polyline
+                  positions={roadCoords}
+                  color="#ffffff"
+                  weight={7}
+                  opacity={0.75}
+                />
+                <Polyline
+                  positions={roadCoords}
+                  color={color}
+                  weight={4}
+                  opacity={0.9}
+                />
+              </React.Fragment>
+            );
+          }
+          return (
+            <Polyline 
+              key={`route-${groupKey}`}
+              positions={group.coords} 
+              color={color} 
+              weight={2.5} 
+              opacity={0.65} 
+              dashArray="5, 8" 
+            />
+          );
+        })}
 
         {/* Individual turn-by-turn route to the active visit */}
         {activeVisit && activeVisit.lat !== 0 && activeVisit.lng !== 0 && userLocation && (
@@ -525,6 +642,34 @@ export default function RouteMap({
           </Marker>
         )}
       </MapContainer>
+
+      {/* Pill flotante discreto con distancia/tiempo real por calles y selector de trazo */}
+      {(visibleRoadSummary || hasAnyRoadGeom) && (
+        <div className="absolute top-3 left-14 z-[999] flex items-center gap-1.5 flex-wrap">
+          {visibleRoadSummary && (
+            <div className="bg-white/95 backdrop-blur-md text-slate-800 px-3 py-1.5 rounded-2xl shadow-lg border border-slate-200/80 flex items-center gap-2 text-xs font-bold">
+              <span className={`w-2 h-2 rounded-full ${visibleRoadSummary.isOsrm ? 'bg-emerald-500' : 'bg-amber-400'}`}></span>
+              <span>{visibleRoadSummary.km} km</span>
+              <span className="text-slate-300">•</span>
+              <span className="text-slate-600">{visibleRoadSummary.timeStr}</span>
+            </div>
+          )}
+          {hasAnyRoadGeom && (
+            <button
+              type="button"
+              onClick={() => setShowRoadGeometry((prev) => !prev)}
+              className={`px-2.5 py-1.5 rounded-2xl shadow-lg border text-[11px] font-bold transition-colors ${
+                showRoadGeometry
+                  ? 'bg-blue-600 text-white border-blue-700 hover:bg-blue-700'
+                  : 'bg-white/95 text-slate-700 border-slate-200 hover:bg-slate-50'
+              }`}
+              title="Cambiar entre trazo sobre calles reales y línea directa"
+            >
+              {showRoadGeometry ? '🛣️ Vías Reales' : '📏 Lineal'}
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Indicador visual flotante de velocidad y modo de zoom adaptativo */}
       {userLocation && (

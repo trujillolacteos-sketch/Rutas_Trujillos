@@ -83,4 +83,12 @@ export interface AppState {
     baseSalaries?: Record<string, number>; // Centralized salaries per route e.g. { "Ruta 1": 1500 }
   };
   stateVersion?: number; // Incremented on any server state update for Hive Mind sync
+  routeGeometries?: Record<string, string>; // Encoded OSRM street polyline per `${routeId}_${day}` (cached for offline use)
+  routeMetrics?: Record<string, {
+    realDistanceKm: number;
+    realDurationMin: number;
+    linearDistanceKm: number;
+    source: 'osrm' | 'haversine';
+    stopsCount: number;
+  }>;
 }

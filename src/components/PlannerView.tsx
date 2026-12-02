@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { apiFetch } from '../lib/api';
+import { enqueueOfflineAction } from '../lib/offlineQueue';
 import { AppState, PlannedVisit, ClientData } from '../types';
 import { Map, Volume2, VolumeX, ShoppingCart, CheckCircle, Store, ChevronUp, ChevronDown, Clock, MapPin, AlertTriangle, XCircle, Wand2, Navigation, FileSpreadsheet, Copy, Check, Key, Eye, EyeOff, ExternalLink, User, X } from 'lucide-react';
 import RouteMap from './RouteMap';
@@ -173,7 +174,9 @@ export default function PlannerView({ state, role, user, setState }: { state: Ap
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(log)
-          }).catch(() => {});
+          })
+            .then(r => { if (!r.ok) enqueueOfflineAction('tracking_log', log); })
+            .catch(() => enqueueOfflineAction('tracking_log', log));
           
           setState((prev) => ({
              ...prev,
@@ -197,7 +200,9 @@ export default function PlannerView({ state, role, user, setState }: { state: Ap
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(log)
-        }).catch(() => {});
+        })
+          .then(r => { if (!r.ok) enqueueOfflineAction('tracking_log', log); })
+          .catch(() => enqueueOfflineAction('tracking_log', log));
         
         setState((prev) => ({
            ...prev,
@@ -373,20 +378,32 @@ export default function PlannerView({ state, role, user, setState }: { state: Ap
   }, [userLocation, activeVisit?.id, activeVisit?.lat, activeVisit?.lng, reachedVisit?.id, processedVisits]);
 
   const handleStatusChange = async (visit: PlannedVisit, status: string) => {
+    // Actualizar de inmediato localmente (permite trabajar 100% sin conexión)
+    setState((prev: AppState) => {
+      const updated = {
+        ...prev,
+        visits: prev.visits.map(v => v.id === visit.id ? { ...v, status, updatedAt: Date.now() } : v)
+      };
+      try { localStorage.setItem('offline_state', JSON.stringify(updated)); } catch {}
+      return updated;
+    });
+
     try {
       const res = await apiFetch('/api/visit/status', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ visitId: visit.id, status })
       });
-      const data = await res.json();
-      if (data.success) {
-        setState((prev: AppState) => ({
-          ...prev,
-          visits: prev.visits.map(v => v.id === visit.id ? { ...v, status } : v)
-        }));
+      if (!res.ok) {
+        enqueueOfflineAction('visit_status', { visitId: visit.id, status });
+        return;
+      }
+      const data = await res.json().catch(() => ({}));
+      if (!data.success) {
+        enqueueOfflineAction('visit_status', { visitId: visit.id, status });
       }
     } catch (e: any) {
+      enqueueOfflineAction('visit_status', { visitId: visit.id, status });
       if (e.message !== 'Failed to fetch') console.error(e);
     }
   };
@@ -418,12 +435,14 @@ export default function PlannerView({ state, role, user, setState }: { state: Ap
       distanceToClient: distMeters
     };
 
-    // Send silently to tracking endpoint
+    // Send silently to tracking endpoint (con respaldo en cola offline si no hay señal)
     apiFetch('/api/tracking', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(log)
-    }).catch(() => {});
+    })
+      .then(r => { if (!r.ok) enqueueOfflineAction('tracking_log', log); })
+      .catch(() => enqueueOfflineAction('tracking_log', log));
 
     setState((prev: AppState) => ({
       ...prev,
@@ -772,6 +791,9 @@ export default function PlannerView({ state, role, user, setState }: { state: Ap
             isMuted={isMuted}
             voiceVolume={voiceVolume}
             userSpeed={userSpeed}
+            routeGeometries={state.routeGeometries}
+            routeMetrics={state.routeMetrics}
+            selectedDay={selectedDay}
           />
           {activeVisit && (
             <div className="absolute bottom-4 sm:bottom-6 left-1/2 -translate-x-1/2 z-[1000] w-full max-w-lg px-3 sm:px-4">
@@ -922,7 +944,17 @@ export default function PlannerView({ state, role, user, setState }: { state: Ap
         {/* Map Area */}
         <div className="w-full lg:w-2/3 h-[40vh] min-h-[300px] lg:h-full bg-slate-200 rounded-3xl overflow-hidden relative shadow-sm border border-slate-200 flex flex-col">
           <div className="flex-1 w-full h-full relative">
-            <RouteMap visits={filteredVisits} activeVisit={activeVisit} userLocation={userLocation} isMuted={isMuted} voiceVolume={voiceVolume} userSpeed={userSpeed} />
+            <RouteMap
+              visits={filteredVisits}
+              activeVisit={activeVisit}
+              userLocation={userLocation}
+              isMuted={isMuted}
+              voiceVolume={voiceVolume}
+              userSpeed={userSpeed}
+              routeGeometries={state.routeGeometries}
+              routeMetrics={state.routeMetrics}
+              selectedDay={selectedDay}
+            />
           </div>
 
           {activeVisit && (
