@@ -18,8 +18,7 @@ import LiveRouteMonitor from './components/LiveRouteMonitor';
 import ErrorBoundary from './ErrorBoundary';
 import { useAuth } from './hooks/useAuth';
 import CommissionsView from './components/CommissionsView';
-import ProductionView from './components/ProductionView';
-import ProductionLinesView from './components/ProductionLinesView';
+import ProductionPipelineView from './components/ProductionPipelineView';
 import PurchasesView from './components/PurchasesView';
 import SuppliesInventoryView from './components/SuppliesInventoryView';
 import ProductionKpisView from './components/ProductionKpisView';
@@ -319,8 +318,8 @@ function App() {
   const isRH = user?.role === 'rh' || user?.role === 'recursos_humanos';
 
   const canAccessRoutes = (isAdmin || isGerencia || isSupervisorRutas) && !isAuxiliarContable && !isRH;
-  const canAccessProduction = (isAdmin || isGerencia || isSupervisorProduccion || isProduccion) && !isAuxiliarContable && !isRH;
-  const canAccessProductionLines = (isAdmin || isGerencia || isSupervisorProduccion || isProduccionLinea) && !isAuxiliarContable && !isRH;
+  const canAccessProduction = (isAdmin || isGerencia || isSupervisorProduccion || isProduccion || isProduccionLinea) && !isAuxiliarContable && !isRH;
+  const canAccessProductionLines = canAccessProduction;
   const canAccessPurchases = (isAdmin || isGerencia || isSupervisorProduccion || isProduccion) && !isAuxiliarContable && !isRH;
   const canAccessSupplies = (isAdmin || isGerencia || isSupervisorProduccion || isProduccion) && !isAuxiliarContable && !isRH;
   const canAccessProductionKpis = (isAdmin || isGerencia || isSupervisorProduccion || isProduccion || isProduccionLinea) && !isAuxiliarContable && !isRH;
@@ -410,9 +409,7 @@ function App() {
       if (activeTab !== 'recursos_humanos' && activeTab !== 'checadas' && activeTab !== 'nomina') {
         setActiveTab('recursos_humanos');
       }
-    } else if (user?.role === 'produccion_linea') {
-      setActiveTab('production_lines');
-    } else if (user?.role === 'produccion' || user?.role === 'supervisor_produccion') {
+    } else if (user?.role === 'produccion_linea' || user?.role === 'produccion' || user?.role === 'supervisor_produccion') {
       setActiveTab('production');
     } else if (user?.role === 'supervisor_rutas' || user?.role === 'supervisor') {
       setActiveTab('dashboard');
@@ -751,33 +748,18 @@ function App() {
                 <span>Planta y Producción</span>
               </div>
 
-              {/* Líneas de Producción */}
-              {showProductionLines && (
-                <button 
-                  onClick={() => setActiveTab('production_lines')} 
-                  className={`flex items-center gap-2 md:gap-3 px-3.5 md:px-3 py-2 md:py-2.5 rounded-xl text-xs md:text-sm font-bold transition-all whitespace-nowrap shrink-0 ${
-                    activeTab === 'production_lines' 
-                      ? 'bg-indigo-600 text-white shadow-sm' 
-                      : 'text-slate-700 hover:bg-indigo-50 hover:text-indigo-700 bg-slate-50 md:bg-transparent border border-slate-200/60 md:border-transparent'
-                  }`}
-                >
-                  <Layers className={`w-4 h-4 md:w-4.5 md:h-4.5 shrink-0 ${activeTab === 'production_lines' ? 'text-white' : 'text-indigo-600'}`} />
-                  <span>Líneas de Producción</span>
-                </button>
-              )}
-
-              {/* Planta y Empaque */}
-              {showProduction && (
+              {/* Producción Unificada (3/4 Fases + Empaque + Odoo) */}
+              {(showProduction || showProductionLines) && (
                 <button 
                   onClick={() => setActiveTab('production')} 
                   className={`flex items-center gap-2 md:gap-3 px-3.5 md:px-3 py-2 md:py-2.5 rounded-xl text-xs md:text-sm font-bold transition-all whitespace-nowrap shrink-0 ${
-                    activeTab === 'production' 
+                    activeTab === 'production' || activeTab === 'production_lines'
                       ? 'bg-indigo-600 text-white shadow-sm' 
                       : 'text-slate-700 hover:bg-indigo-50 hover:text-indigo-700 bg-slate-50 md:bg-transparent border border-slate-200/60 md:border-transparent'
                   }`}
                 >
-                  <PackageCheck className={`w-4 h-4 md:w-4.5 md:h-4.5 shrink-0 ${activeTab === 'production' ? 'text-white' : 'text-indigo-600'}`} />
-                  <span>Empaque</span>
+                  <PackageCheck className={`w-4 h-4 md:w-4.5 md:h-4.5 shrink-0 ${activeTab === 'production' || activeTab === 'production_lines' ? 'text-white' : 'text-indigo-600'}`} />
+                  <span>Producción</span>
                 </button>
               )}
 
@@ -1093,8 +1075,9 @@ function App() {
               {activeTab === 'alerts' && showAlerts && <AlertsView state={state} setState={setState} />}
               {activeTab === 'settings' && showSettings && <SettingsView state={state} setState={setState} />}
               {activeTab === 'zones' && showZones && <ZonesView state={state} setState={setState} />}
-              {activeTab === 'production' && showProduction && <ProductionView role={role} user={user} state={state} />}
-              {activeTab === 'production_lines' && showProductionLines && <ProductionLinesView role={role} user={user} state={state} />}
+              {(activeTab === 'production' || activeTab === 'production_lines') && (showProduction || showProductionLines) && (
+                <ProductionPipelineView role={role} user={user} state={state} />
+              )}
               {activeTab === 'supplies_inventory' && showSupplies && <SuppliesInventoryView role={role} user={user} state={state} />}
               {activeTab === 'production_kpis' && showProductionKpis && <ProductionKpisView role={role} user={user} state={state} />}
               {activeTab === 'purchases' && showPurchases && <PurchasesView role={role} user={user} state={state} />}

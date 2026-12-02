@@ -56,6 +56,18 @@ import {
   createLineReport,
   deleteLineReport
 } from './server/productionLinesService.ts';
+import {
+  initPipelineOnStartup,
+  getPipelineState,
+  getTraceabilityChain,
+  createPipelineDescremado,
+  createPipelineBase,
+  createPipelineEspecializacion,
+  updatePipelineDesuerado,
+  createPipelineEmpaque,
+  retryPipelineOdooSync,
+  deletePipelineLot
+} from './server/productionPipelineService.ts';
 
 import {
   calculateProductionForecast,
@@ -432,6 +444,13 @@ async function initPersistentDatabase() {
     }
   } catch (aErr: any) {
     console.warn("Google Sheets Asignación de Rutas notice (continuing with local state):", aErr.message);
+  }
+
+  // Google Sheets Trazabilidad de Producción (Pipeline 3/4 Fases - Sin SQL)
+  try {
+    await initPipelineOnStartup();
+  } catch (pErr: any) {
+    console.warn("Google Sheets Trazabilidad Producción notice:", pErr.message);
   }
 }
 
@@ -1598,6 +1617,108 @@ async function startServer() {
        res.json({ success: true });
     } catch(e) {
        res.status(500).json({ error: "Failed" });
+    }
+  });
+
+  // ==========================================
+  // UNIFIED PRODUCTION PIPELINE (3/4 PHASES + TRACEABILITY + ODOO WH/STOCK AUTO-SYNC)
+  // ==========================================
+  const canUsePipeline = (role: string) =>
+    ['admin', 'gerencia', 'supervisor_produccion', 'produccion', 'produccion_linea'].includes(role);
+
+  app.get('/api/production/pipeline/state', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      res.json(getPipelineState());
+    } catch (err: any) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  app.get('/api/production/pipeline/trace', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const q = String(req.query.q || '');
+      res.json(getTraceabilityChain(q));
+    } catch (err: any) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/production/pipeline/descremado', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const role = await getUserRole(req.user!.uid);
+      if (!canUsePipeline(role)) return res.status(403).json({ error: 'Forbidden' });
+      const result = await createPipelineDescremado(req.body);
+      res.json(result);
+    } catch (err: any) {
+      res.status(500).json({ success: false, message: err.message });
+    }
+  });
+
+  app.post('/api/production/pipeline/base', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const role = await getUserRole(req.user!.uid);
+      if (!canUsePipeline(role)) return res.status(403).json({ error: 'Forbidden' });
+      const result = await createPipelineBase(req.body);
+      res.json(result);
+    } catch (err: any) {
+      res.status(500).json({ success: false, message: err.message });
+    }
+  });
+
+  app.post('/api/production/pipeline/especializacion', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const role = await getUserRole(req.user!.uid);
+      if (!canUsePipeline(role)) return res.status(403).json({ error: 'Forbidden' });
+      const result = await createPipelineEspecializacion(req.body);
+      res.json(result);
+    } catch (err: any) {
+      res.status(500).json({ success: false, message: err.message });
+    }
+  });
+
+  app.post('/api/production/pipeline/desuerado', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const role = await getUserRole(req.user!.uid);
+      if (!canUsePipeline(role)) return res.status(403).json({ error: 'Forbidden' });
+      const result = updatePipelineDesuerado(req.body);
+      res.json(result);
+    } catch (err: any) {
+      res.status(500).json({ success: false, message: err.message });
+    }
+  });
+
+  app.post('/api/production/pipeline/empaque', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const role = await getUserRole(req.user!.uid);
+      if (!canUsePipeline(role)) return res.status(403).json({ error: 'Forbidden' });
+      const result = await createPipelineEmpaque(req.body);
+      res.json(result);
+    } catch (err: any) {
+      res.status(500).json({ success: false, message: err.message });
+    }
+  });
+
+  app.post('/api/production/pipeline/retry-odoo/:lotId', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const role = await getUserRole(req.user!.uid);
+      if (!canUsePipeline(role)) return res.status(403).json({ error: 'Forbidden' });
+      const result = await retryPipelineOdooSync(req.params.lotId);
+      res.json(result);
+    } catch (err: any) {
+      res.status(500).json({ success: false, message: err.message });
+    }
+  });
+
+  app.delete('/api/production/pipeline/:lotId', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const role = await getUserRole(req.user!.uid);
+      if (!['admin', 'gerencia', 'supervisor_produccion'].includes(role)) {
+        return res.status(403).json({ error: 'Solo Gerencia o Supervisión pueden eliminar lotes.' });
+      }
+      const result = deletePipelineLot(req.params.lotId);
+      res.json(result);
+    } catch (err: any) {
+      res.status(500).json({ success: false, message: err.message });
     }
   });
 
