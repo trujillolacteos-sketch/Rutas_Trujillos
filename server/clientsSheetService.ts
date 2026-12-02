@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { getGoogleAccessToken } from './googleCredentials.ts';
-import { executeKw } from './odoo.ts';
+import { executeKw, fetchPartnerCategoryMap, extractDaysFromTag, DAYS_ORDER } from './odoo.ts';
 
 const SPREADSHEET_ID = process.env.NEW_SPREADSHEET_ID || '1Qh14NXamdskjHWPQj2VaijhwBGPSvSaPl2d76fEvElE';
 const SHEET_NAME = 'Catalogo_Clientes';
@@ -186,14 +186,21 @@ export function formatPartnerToClientItem(p: any): SyncedClientItem {
     ruta = String(p.user_id[1]);
   }
 
-  // Día de visita desde etiqueta de Odoo (prioritario) o notas/comment
+  // Día de visita estrictamente desde el campo category_id (Etiquetas de Odoo: res.partner.category)
   let diaVisita = '';
   if (Array.isArray(p.permanentDays) && p.permanentDays.length > 0) {
     diaVisita = p.permanentDays.join(', ');
   } else if (Array.isArray(p.assignedDays) && p.assignedDays.length > 0) {
     diaVisita = p.assignedDays.join(', ');
-  } else {
-    diaVisita = cleanHtmlComment(p.comment || '');
+  } else if (Array.isArray(p.tags) && p.tags.length > 0) {
+    const detected: string[] = [];
+    p.tags.forEach((tn: string) => {
+      extractDaysFromTag(tn).forEach((d) => {
+        if (DAYS_ORDER.includes(d) && !detected.includes(d)) detected.push(d);
+      });
+    });
+    detected.sort((a, b) => DAYS_ORDER.indexOf(a) - DAYS_ORDER.indexOf(b));
+    diaVisita = detected.join(', ');
   }
 
   // Estado
@@ -230,14 +237,39 @@ export function formatPartnerToClientItem(p: any): SyncedClientItem {
 }
 
 /**
+ * Enriquecer un partner de Odoo traduciendo category_id (res.partner.category) a días de visita.
+ */
+function attachCategoryDays(p: any, catMap: Record<number, string>) {
+  const rawTagNames = (p.category_id || []).map((id: number) => catMap[id] || '').filter(Boolean);
+  p.tags = rawTagNames;
+  const detectedDays: string[] = [];
+  rawTagNames.forEach((tn: string) => {
+    extractDaysFromTag(tn).forEach((d) => {
+      if (DAYS_ORDER.includes(d) && !detectedDays.includes(d)) {
+        detectedDays.push(d);
+      }
+    });
+  });
+  detectedDays.sort((a, b) => DAYS_ORDER.indexOf(a) - DAYS_ORDER.indexOf(b));
+  if (detectedDays.length > 0) {
+    p.permanentDays = detectedDays;
+    p.permanentDay = detectedDays[0];
+    p.assignedDays = detectedDays;
+    p.assignedDay = detectedDays[0];
+  }
+  return p;
+}
+
+/**
  * Consulta Odoo ERP en vivo para extraer todos los clientes activos
  */
 export async function fetchLiveOdooClients(): Promise<SyncedClientItem[]> {
-  console.log('[clientsSheetService] Consultando clientes activos desde Odoo...');
+  console.log('[clientsSheetService] Consultando clientes activos desde Odoo (incluyendo category_id)...');
+  const catMap = await fetchPartnerCategoryMap();
   const fields = [
     'id', 'name', 'ref', 'street', 'street2', 'city', 'state_id', 'zip',
     'phone', 'mobile', 'email', 'vat', 'partner_latitude', 'partner_longitude',
-    'user_id', 'comment', 'customer_rank', 'active', 'write_date'
+    'user_id', 'category_id', 'comment', 'customer_rank', 'active', 'write_date'
   ];
 
   // Buscamos clientes activos
@@ -252,7 +284,9 @@ export async function fetchLiveOdooClients(): Promise<SyncedClientItem[]> {
     }
   );
 
-  const items: SyncedClientItem[] = (partners || []).map(formatPartnerToClientItem);
+  const items: SyncedClientItem[] = (partners || [])
+    .map((p: any) => attachCategoryDays(p, catMap))
+    .map(formatPartnerToClientItem);
   saveLocalClientsCache(items);
   console.log(`[clientsSheetService] Se obtuvieron ${items.length} clientes desde Odoo.`);
   return items;
@@ -435,10 +469,11 @@ export async function getMasterClientsCatalog(forceOdoo = false): Promise<Synced
  * Actualiza un cliente específico por ID, Nombre o Referencia desde Odoo
  */
 export async function syncSingleClientFromOdoo(query: string | number): Promise<SyncedClientItem | null> {
+  const catMap = await fetchPartnerCategoryMap();
   const fields = [
     'id', 'name', 'ref', 'street', 'street2', 'city', 'state_id', 'zip',
     'phone', 'mobile', 'email', 'vat', 'partner_latitude', 'partner_longitude',
-    'user_id', 'comment', 'customer_rank', 'active', 'write_date'
+    'user_id', 'category_id', 'comment', 'customer_rank', 'active', 'write_date'
   ];
 
   let domain: any[] = [];
@@ -458,7 +493,8 @@ export async function syncSingleClientFromOdoo(query: string | number): Promise<
     return null;
   }
 
-  const updatedItem = formatPartnerToClientItem(partners[0]);
+  const enriched = attachCategoryDays(partners[0], catMap);
+  const updatedItem = formatPartnerToClientItem(enriched);
 
   // Actualizar en caché local
   const currentCatalog = loadLocalClientsCache();

@@ -1774,10 +1774,45 @@ async function startServer() {
         return res.status(404).json({ success: false, message: `No se encontró el cliente "${query}" en Odoo.` });
       }
 
+      // Actualizar también el estado maestro (state.clients y clientOverrides) con el día de visita tomado de category_id
+      try {
+        const curState = loadState();
+        const parsedDays = (updated.diaVisita || '')
+          .split(',')
+          .map((d: string) => d.trim())
+          .filter(Boolean);
+        if (parsedDays.length > 0) {
+          if (!curState.clientOverrides) curState.clientOverrides = {};
+          curState.clientOverrides[updated.id] = {
+            ...(curState.clientOverrides[updated.id] || {}),
+            permanentDays: parsedDays,
+            permanentDay: parsedDays[0],
+            assignedDays: parsedDays,
+            assignedDay: parsedDays[0],
+            visitFrequency: parsedDays.length
+          };
+          curState.clients = (curState.clients || []).map((cl: any) =>
+            cl.id === updated.id
+              ? {
+                  ...cl,
+                  permanentDays: parsedDays,
+                  permanentDay: parsedDays[0],
+                  assignedDays: parsedDays,
+                  assignedDay: parsedDays[0],
+                  visitFrequency: parsedDays.length
+                }
+              : cl
+          );
+          saveState(curState);
+        }
+      } catch (stErr: any) {
+        console.warn('[sync-single-client] Error actualizando estado local:', stErr.message);
+      }
+
       res.json({
         success: true,
         client: updated,
-        message: `Cliente "${updated.name}" actualizado con éxito desde Odoo (Ruta: ${updated.rutaAsignada || 'Sin ruta'}, Municipio: ${updated.municipio}). Sincronizado en Google Sheets.`
+        message: `Cliente "${updated.name}" actualizado con éxito desde Odoo (Día visita [Etiquetas]: ${updated.diaVisita || 'Sin etiqueta'}, Municipio: ${updated.municipio}). Sincronizado en Google Sheets.`
       });
     } catch (err: any) {
       console.error('[POST /api/clients/sync-single-client] Error:', err);

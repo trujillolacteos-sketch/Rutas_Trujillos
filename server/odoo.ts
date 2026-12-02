@@ -89,15 +89,29 @@ export function normalizeDay(name: string): string | null {
   if (n === 'jueves') return 'Jueves';
   if (n === 'viernes') return 'Viernes';
   if (n === 'sabado' || n === 'sabados') return 'Sábado';
-  if (n === 'domingo') return 'Domingo';
+  if (n === 'domingo' || n === 'domingos') return 'Domingo';
   return null;
+}
+
+export function extractDaysFromTag(tagName: string): string[] {
+  const exact = normalizeDay(tagName);
+  if (exact) return [exact];
+  const n = (tagName || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim();
+  const days: string[] = [];
+  if (/\blunes\b/.test(n)) days.push('Lunes');
+  if (/\bmartes\b/.test(n)) days.push('Martes');
+  if (/\bmiercoles\b/.test(n)) days.push('Miércoles');
+  if (/\bjueves\b/.test(n)) days.push('Jueves');
+  if (/\bviernes\b/.test(n)) days.push('Viernes');
+  if (/\bsabados?\b/.test(n)) days.push('Sábado');
+  if (/\bdomingos?\b/.test(n)) days.push('Domingo');
+  return days;
 }
 
 export const DAYS_ORDER = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
 
-export async function fetchClients() {
-  // 1. Obtener categorías / etiquetas de Odoo (res.partner.category) para traducir category_id
-  let catMap: Record<number, string> = {};
+export async function fetchPartnerCategoryMap(): Promise<Record<number, string>> {
+  const catMap: Record<number, string> = {};
   try {
     const cats = await executeKw(
       "res.partner.category",
@@ -111,8 +125,14 @@ export async function fetchClients() {
   } catch (e: any) {
     console.warn("[odoo] Advertencia: No se pudieron obtener etiquetas res.partner.category:", e.message);
   }
+  return catMap;
+}
 
-  // 2. Traer clientes activos incluyendo category_id y comment
+export async function fetchClients() {
+  // 1. Obtener categorías / etiquetas de Odoo (res.partner.category) para traducir category_id
+  const catMap = await fetchPartnerCategoryMap();
+
+  // 2. Traer clientes activos incluyendo category_id (Etiquetas)
   const partners = await executeKw(
     "res.partner",
     "search_read",
@@ -127,7 +147,7 @@ export async function fetchClients() {
     }
   );
 
-  // 3. Procesar permanentemente las etiquetas de Odoo para extraer días fidelizados de visita
+  // 3. Procesar permanentemente el campo category_id (Etiquetas de Odoo) para extraer días fidelizados de visita
   if (Array.isArray(partners)) {
     for (const p of partners) {
       const rawTagNames = (p.category_id || []).map((id: number) => catMap[id] || '').filter(Boolean);
@@ -135,8 +155,12 @@ export async function fetchClients() {
 
       const detectedDays: string[] = [];
       rawTagNames.forEach((tn: string) => {
-        const d = normalizeDay(tn);
-        if (d && !detectedDays.includes(d)) detectedDays.push(d);
+        const extracted = extractDaysFromTag(tn);
+        extracted.forEach((d) => {
+          if (d && DAYS_ORDER.includes(d) && !detectedDays.includes(d)) {
+            detectedDays.push(d);
+          }
+        });
       });
 
       if (detectedDays.length > 0) {

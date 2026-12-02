@@ -281,20 +281,20 @@ export async function generateMasterPlan(existingRoutes = [], clientOverrides = 
       freq = cOverride.visitFrequency;
     }
 
-    // Dato base permanente desde la etiqueta de Odoo (category_id)
+    // Dato base permanente desde el campo category_id (Etiquetas de Odoo: res.partner.category)
     const odooTagDays = (c.permanentDays && c.permanentDays.length > 0) ? c.permanentDays : undefined;
     const permanentRouteId = cOverride.permanentRouteId !== void 0 ? cOverride.permanentRouteId : (c.permanentRouteId || undefined);
     
-    // Si Odoo tiene etiquetas de días, se toman de base permanente para la visita
+    // Si Odoo tiene etiquetas de días en category_id, SIEMPRE mandan esos días exactos y esa frecuencia exacta
     const permanentDays = odooTagDays || cOverride.permanentDays || c.permanentDays || undefined;
     const permanentDay = (permanentDays && permanentDays.length > 0) ? permanentDays[0] : (cOverride.permanentDay !== void 0 ? cOverride.permanentDay : c.permanentDay);
     const assignedDays = permanentDays || cOverride.assignedDays || c.assignedDays || undefined;
     const assignedDay = permanentDay;
     
-    // Si tiene días permanentes o asignados, la frecuencia mínima coincide con la cantidad de días
+    // Si tiene días explícitos (desde category_id o override manual), la frecuencia es EXACTAMENTE la cantidad de días marcados
     const explicitDays = (permanentDays && permanentDays.length > 0) ? permanentDays : (assignedDays && assignedDays.length > 0 ? assignedDays : undefined);
     if (explicitDays && explicitDays.length > 0) {
-      freq = Math.max(freq, explicitDays.length);
+      freq = explicitDays.length;
     }
 
     const finalRouteId = permanentRouteId !== void 0 ? permanentRouteId : (cOverride.assignedRouteId !== void 0 ? cOverride.assignedRouteId : zOverride.assignedRouteId);
@@ -514,11 +514,8 @@ export async function generateMasterPlan(existingRoutes = [], clientOverrides = 
 
     if (explicitDays.length === 0) return;
 
-    let targetDays = [...explicitDays];
-    const freq = Math.max(c.visitFrequency || 1, targetDays.length);
-    if (freq > targetDays.length) {
-      targetDays = getSpacedDays(freq, targetDays[0]);
-    }
+    // Respetar EXACTAMENTE los días marcados en category_id (Etiquetas de Odoo) sin inventar ni sustituir días por historial de ventas
+    const targetDays = [...explicitDays];
 
     const hasSpecificRoute = resolveSpecificRoute(c, cOverride, zOverride, corridor, targetDays[0]);
     if (hasSpecificRoute) {
