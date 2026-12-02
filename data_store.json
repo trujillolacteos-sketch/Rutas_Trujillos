@@ -17319,8 +17319,8 @@
     {
       "id": 5,
       "name": "Ruta 4",
-      "isDelivery": true,
-      "isAuthorized": true
+      "isDelivery": false,
+      "isAuthorized": false
     },
     {
       "id": 9,

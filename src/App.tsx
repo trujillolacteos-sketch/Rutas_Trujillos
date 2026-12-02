@@ -108,6 +108,9 @@ function App() {
 
           let newState: AppState;
           if (delta.needsFullSync) {
+            if (prev.stateVersion && delta.stateVersion && delta.stateVersion < prev.stateVersion) {
+              return prev;
+            }
             newState = {
               ...prev,
               visits: newVisits,

@@ -372,44 +372,136 @@ async function initPersistentDatabase() {
     console.warn("Google Sheets Zones notice (continuing with local state):", zErr.message);
   }
 
-  // Google Sheets Asignación Fija de Rutas Persistence (Sin SQL - Persistencia en Google Sheets)
+  // Google Sheets Asignación Fija de Rutas y Estatus Persistence (Sin SQL - Persistencia en Google Sheets)
   try {
     const sheetAssignments = await loadRouteAssignmentsFromGoogleSheet();
-    if (sheetAssignments && Object.keys(sheetAssignments.routeEmployees).length > 0) {
+    const hasEmployees = !!(sheetAssignments && Object.keys(sheetAssignments.routeEmployees || {}).length > 0);
+    const hasStatuses = !!(sheetAssignments && Object.keys(sheetAssignments.routeStatuses || {}).length > 0);
+    if (sheetAssignments && (hasEmployees || hasStatuses)) {
       const currentState = loadState();
       if (!currentState.settings) currentState.settings = {};
-      currentState.settings.routeEmployees = {
-        ...(currentState.settings.routeEmployees || {}),
-        ...sheetAssignments.routeEmployees
-      };
-      if (Object.keys(sheetAssignments.baseSalaries).length > 0) {
+
+      if (hasEmployees) {
+        currentState.settings.routeEmployees = {
+          ...(currentState.settings.routeEmployees || {}),
+          ...sheetAssignments.routeEmployees
+        };
+      }
+      if (Object.keys(sheetAssignments.baseSalaries || {}).length > 0) {
         currentState.settings.baseSalaries = {
           ...(currentState.settings.baseSalaries || {}),
           ...sheetAssignments.baseSalaries
         };
       }
+
+      // Restaurar estatus Activa/Deshabilitada (isAuthorized, isDelivery) desde Google Sheets
+      if (hasStatuses && Array.isArray(currentState.routes)) {
+        currentState.routes = currentState.routes.map((r: any) => {
+          const st = sheetAssignments.routeStatuses[String(r.id)] || sheetAssignments.routeStatuses[r.name];
+          if (st) {
+            return {
+              ...r,
+              isAuthorized: st.isAuthorized,
+              isDelivery: st.isDelivery
+            };
+          }
+          return r;
+        });
+      }
+
       saveState(currentState);
 
-      try {
-        const nomStore = loadNominaStore();
-        if (!nomStore.rutaChoferesPermanentes) nomStore.rutaChoferesPermanentes = {};
-        nomStore.rutaChoferesPermanentes = {
-          ...nomStore.rutaChoferesPermanentes,
-          ...sheetAssignments.routeEmployees
-        };
-        if (!nomStore.rutaSalariosPermanentes) nomStore.rutaSalariosPermanentes = {};
-        nomStore.rutaSalariosPermanentes = {
-          ...nomStore.rutaSalariosPermanentes,
-          ...sheetAssignments.baseSalaries
-        };
-        saveNominaStore(nomStore);
-      } catch (nomErr: any) {}
+      if (hasEmployees || Object.keys(sheetAssignments.baseSalaries || {}).length > 0) {
+        try {
+          const nomStore = loadNominaStore();
+          if (!nomStore.rutaChoferesPermanentes) nomStore.rutaChoferesPermanentes = {};
+          nomStore.rutaChoferesPermanentes = {
+            ...nomStore.rutaChoferesPermanentes,
+            ...sheetAssignments.routeEmployees
+          };
+          if (!nomStore.rutaSalariosPermanentes) nomStore.rutaSalariosPermanentes = {};
+          nomStore.rutaSalariosPermanentes = {
+            ...nomStore.rutaSalariosPermanentes,
+            ...sheetAssignments.baseSalaries
+          };
+          saveNominaStore(nomStore);
+        } catch (nomErr: any) {}
+      }
 
-      console.log(`[routeAssignments] ✅ ${Object.keys(sheetAssignments.routeEmployees).length} asignaciones fijas de choferes a rutas restauradas desde Google Sheets.`);
+      console.log(`[routeAssignments] ✅ Restauradas asignaciones (${Object.keys(sheetAssignments.routeEmployees || {}).length}) y estatus de rutas (${Object.keys(sheetAssignments.routeStatuses || {}).length}) desde Google Sheets.`);
     }
   } catch (aErr: any) {
     console.warn("Google Sheets Asignación de Rutas notice (continuing with local state):", aErr.message);
   }
+}
+
+function buildAllRoutesSheetPayload(curState: any, extraAssignments: any[] = []) {
+  let nomStore: any = {};
+  try {
+    nomStore = loadNominaStore();
+  } catch {}
+  const empMap = {
+    ...(nomStore?.rutaChoferesPermanentes || {}),
+    ...(curState?.settings?.routeEmployees || {})
+  };
+  const salMap = {
+    ...(nomStore?.rutaSalariosPermanentes || {}),
+    ...(curState?.settings?.baseSalaries || {})
+  };
+
+  const byKey = new Map<string, any>();
+
+  for (const r of (curState?.routes || [])) {
+    const idStr = String(r.id);
+    const nameStr = r.name || `Ruta ${idStr}`;
+    const empNombre = empMap[nameStr] ?? empMap[idStr] ?? '';
+    const salRaw = salMap[nameStr] ?? salMap[idStr];
+    const salarioBase = (salRaw !== undefined && Number(salRaw) > 0) ? Number(salRaw) : 2200;
+    byKey.set(idStr, {
+      routeId: r.id,
+      routeName: nameStr,
+      empleadoNombre: empNombre,
+      salarioBase,
+      isAuthorized: r.isAuthorized !== false,
+      isDelivery: r.isDelivery !== false
+    });
+  }
+
+  // Combinar cualquier asignación adicional recibida (por ejemplo desde Nómina y Comisiones)
+  for (const a of (extraAssignments || [])) {
+    const idStr = String(a.routeId || '');
+    const nameStr = a.routeName || (idStr.startsWith('Ruta') ? idStr : `Ruta ${idStr}`);
+    let matchedKey: string | null = null;
+    if (byKey.has(idStr)) {
+      matchedKey = idStr;
+    } else {
+      for (const [k, v] of byKey.entries()) {
+        if (v.routeName === nameStr) {
+          matchedKey = k;
+          break;
+        }
+      }
+    }
+    if (matchedKey) {
+      const existing = byKey.get(matchedKey);
+      byKey.set(matchedKey, {
+        ...existing,
+        empleadoNombre: a.empleadoNombre !== undefined ? String(a.empleadoNombre).trim() : existing.empleadoNombre,
+        salarioBase: (a.salarioBase !== undefined && Number(a.salarioBase) > 0) ? Number(a.salarioBase) : existing.salarioBase
+      });
+    } else if (idStr) {
+      byKey.set(idStr, {
+        routeId: a.routeId,
+        routeName: nameStr,
+        empleadoNombre: a.empleadoNombre !== undefined ? String(a.empleadoNombre).trim() : '',
+        salarioBase: (a.salarioBase !== undefined && Number(a.salarioBase) > 0) ? Number(a.salarioBase) : 2200,
+        isAuthorized: a.isAuthorized !== false,
+        isDelivery: a.isDelivery !== false
+      });
+    }
+  }
+
+  return Array.from(byKey.values());
 }
 
 export async function triggerWeeklyAutomatedSync() {
@@ -670,6 +762,12 @@ async function startServer() {
           existing.disabledZones = req.body.disabledZones;
         }
         saveState(existing);
+        if (req.body?.routes && Array.isArray(req.body.routes)) {
+          saveRouteAssignmentsToGoogleSheet(
+            buildAllRoutesSheetPayload(existing),
+            'Ajustes (Recálculo Rutas)'
+          ).catch(err => console.error('[sync] Error respaldando estatus de rutas en Google Sheets:', err));
+        }
       }
       const state = await triggerWeeklyAutomatedSync();
       res.json({ success: true, state });
@@ -848,16 +946,26 @@ async function startServer() {
     });
   });
 
-  app.post('/api/routes/:id', (req, res) => {
+  app.post('/api/routes/:id', async (req, res) => {
     const { id } = req.params;
     const { isDelivery, isAuthorized } = req.body;
     const state = loadState();
-    const route = state.routes.find((r: any) => r.id === parseInt(id));
+    const route = state.routes.find((r: any) => String(r.id) === String(id));
     if (route) {
-      if (isDelivery !== undefined) route.isDelivery = isDelivery;
-      if (isAuthorized !== undefined) route.isAuthorized = isAuthorized;
+      if (isDelivery !== undefined) route.isDelivery = Boolean(isDelivery);
+      if (isAuthorized !== undefined) route.isAuthorized = Boolean(isAuthorized);
       saveState(state);
-      res.json({ success: true, route });
+      // Respaldar permanentemente en Google Sheets (Sin SQL) para que no se reactive al reiniciar
+      saveRouteAssignmentsToGoogleSheet(
+        buildAllRoutesSheetPayload(state),
+        'Ajustes (Estado Ruta)'
+      ).catch(err => console.error('[routes/:id] Error respaldando estatus de ruta en Google Sheets:', err));
+      res.json({
+        success: true,
+        route,
+        routes: state.routes,
+        stateVersion: state.stateVersion
+      });
     } else {
       res.status(404).json({ error: "Route not found" });
     }
@@ -2662,9 +2770,11 @@ async function startServer() {
       saveNominaStore(store);
       saveState(curState);
 
-      // Respaldar permanentemente en Google Sheets (Sin SQL)
-      saveRouteAssignmentsToGoogleSheet(assignments, req.user?.uid || 'Gerencia / Admin')
-        .catch(sheetErr => console.error('[bulk-assign] Error guardando en Google Sheets:', sheetErr));
+      // Respaldar permanentemente en Google Sheets (Sin SQL) preservando TODAS las rutas (activas y deshabilitadas)
+      saveRouteAssignmentsToGoogleSheet(
+        buildAllRoutesSheetPayload(curState, assignments),
+        req.user?.uid || 'Gerencia / Admin'
+      ).catch(sheetErr => console.error('[bulk-assign] Error guardando en Google Sheets:', sheetErr));
 
       const rutas = getNominaRutas(semanaId);
       res.json({ success: true, message: "Asignaciones guardadas y fijadas exitosamente en Google Sheets.", rutas });

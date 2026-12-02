@@ -41,6 +41,7 @@ export default function SettingsView({
   const [driveMsg, setDriveMsg] = useState("");
   const [routeSavedMsg, setRouteSavedMsg] = useState("");
   const [syncingRoutes, setSyncingRoutes] = useState(false);
+  const [togglingRouteKey, setTogglingRouteKey] = useState<string | null>(null);
 
   const handleSyncDriveNow = () => {
     try {
@@ -216,7 +217,27 @@ export default function SettingsView({
     const route = state.routes.find((r) => r.id === id);
     if (!route) return;
 
-    const newVal = !route[field];
+    const lockKey = `${id}-${field}`;
+    if (togglingRouteKey === lockKey) return;
+    setTogglingRouteKey(lockKey);
+
+    const prevVal = route[field];
+    const newVal = !prevVal;
+    const optimisticVersion = Date.now();
+
+    // Actualización optimista + versión local para impedir que el polling de 5s revierta el botón
+    setState((prev: AppState) => {
+      const updated = {
+        ...prev,
+        stateVersion: Math.max(prev.stateVersion || 0, optimisticVersion),
+        routes: prev.routes.map((r) =>
+          r.id === id ? { ...r, [field]: newVal } : r,
+        ),
+      };
+      try { localStorage.setItem('offline_state', JSON.stringify(updated)); } catch {}
+      return updated;
+    });
+
     try {
       const res = await apiFetch(`/api/routes/${id}`, {
         method: "POST",
@@ -224,18 +245,42 @@ export default function SettingsView({
         body: JSON.stringify({ [field]: newVal }),
       });
       if (res.ok) {
+        const data = await res.json().catch(() => ({}));
+        setState((prev: AppState) => {
+          const nextRoutes = Array.isArray(data.routes)
+            ? data.routes
+            : prev.routes.map((r) => (r.id === id ? { ...r, [field]: newVal } : r));
+          const updated = {
+            ...prev,
+            stateVersion: Math.max(prev.stateVersion || 0, data.stateVersion || Date.now()),
+            routes: nextRoutes,
+          };
+          try { localStorage.setItem('offline_state', JSON.stringify(updated)); } catch {}
+          return updated;
+        });
+        const fieldLabel = field === "isAuthorized" ? "Autorización" : "Es de Reparto";
+        setRouteSavedMsg(`✅ Ruta "${route.name}" guardada permanentemente en Google Sheets como ${newVal ? "Sí" : "No"} (${fieldLabel}). Pulsa "Guardar y Recalcular Rutas" para aplicar el cambio en el mapa.`);
+      } else {
+        // Revertir si el servidor rechazó el cambio
         setState((prev: AppState) => ({
           ...prev,
           routes: prev.routes.map((r) =>
-            r.id === id ? { ...r, [field]: newVal } : r,
+            r.id === id ? { ...r, [field]: prevVal } : r,
           ),
         }));
-        const fieldLabel = field === "isAuthorized" ? "Autorización" : "Es de Reparto";
-        setRouteSavedMsg(`Ruta "${route.name}" guardada como ${newVal ? "Sí" : "No"} (${fieldLabel}). Pulsa "Guardar y Recalcular Rutas" para aplicar el cambio en el mapa.`);
+        setRouteSavedMsg("Error al guardar el cambio de ruta en el servidor.");
       }
     } catch (e: any) {
       if (e && e.message !== "Failed to fetch") console.error(e);
+      setState((prev: AppState) => ({
+        ...prev,
+        routes: prev.routes.map((r) =>
+          r.id === id ? { ...r, [field]: prevVal } : r,
+        ),
+      }));
       setRouteSavedMsg("Error al guardar: " + e.message);
+    } finally {
+      setTogglingRouteKey(null);
     }
   };
 
@@ -316,10 +361,11 @@ export default function SettingsView({
                     </td>
                     <td className="px-4 py-3 text-center">
                       <button
+                        disabled={togglingRouteKey === `${route.id}-isAuthorized`}
                         onClick={() =>
                           toggleRouteStatus(route.id, "isAuthorized")
                         }
-                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors disabled:opacity-60 ${
                           route.isAuthorized
                             ? "bg-emerald-100 text-emerald-700 hover:bg-emerald-200"
                             : "bg-rose-100 text-rose-700 hover:bg-rose-200"
@@ -335,10 +381,11 @@ export default function SettingsView({
                     </td>
                     <td className="px-4 py-3 text-center">
                       <button
+                        disabled={togglingRouteKey === `${route.id}-isDelivery`}
                         onClick={() =>
                           toggleRouteStatus(route.id, "isDelivery")
                         }
-                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors disabled:opacity-60 ${
                           route.isDelivery
                             ? "bg-blue-100 text-blue-700 hover:bg-blue-200"
                             : "bg-slate-100 text-slate-600 hover:bg-slate-200"

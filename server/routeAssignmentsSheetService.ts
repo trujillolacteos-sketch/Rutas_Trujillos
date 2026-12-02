@@ -11,7 +11,9 @@ export const ASSIGNMENT_HEADERS = [
   'Sueldo Base ($)',
   'Estatus Ruta',
   'Última Modificación',
-  'Modificado Por'
+  'Modificado Por',
+  'Autorizada',
+  'Es de Reparto'
 ];
 
 /**
@@ -76,7 +78,7 @@ async function ensureSheetExists(token: string): Promise<{ exists: boolean; shee
 
     // Escribir fila de encabezados
     await fetch(
-      `https://sheets.googleapis.com/v4/spreadsheets/${SPREADSHEET_ID}/values/'${SHEET_NAME}'!A1:G1?valueInputOption=USER_ENTERED`,
+      `https://sheets.googleapis.com/v4/spreadsheets/${SPREADSHEET_ID}/values/'${SHEET_NAME}'!A1:I1?valueInputOption=USER_ENTERED`,
       {
         method: 'PUT',
         headers: {
@@ -158,7 +160,9 @@ export async function saveRouteAssignmentsToGoogleSheet(
     const nowStr = new Date().toLocaleString('es-MX', { timeZone: 'America/Mexico_City' });
 
     const rows = assignments.map(a => {
-      const estatus = (a.isAuthorized !== false && a.isDelivery !== false) ? 'Activa' : 'Deshabilitada';
+      const isAuth = a.isAuthorized !== false;
+      const isDeliv = a.isDelivery !== false;
+      const estatus = (isAuth && isDeliv) ? 'Activa' : 'Deshabilitada';
       return [
         String(a.routeId),
         sanitizeCell(a.routeName),
@@ -166,13 +170,15 @@ export async function saveRouteAssignmentsToGoogleSheet(
         a.salarioBase !== undefined ? Number(a.salarioBase) : 2200,
         estatus,
         nowStr,
-        sanitizeCell(modifiedBy)
+        sanitizeCell(modifiedBy),
+        isAuth ? 'Sí' : 'No',
+        isDeliv ? 'Sí' : 'No'
       ];
     });
 
     // 1. Limpiar datos previos
     await fetch(
-      `https://sheets.googleapis.com/v4/spreadsheets/${SPREADSHEET_ID}/values/'${SHEET_NAME}'!A2:G50:clear`,
+      `https://sheets.googleapis.com/v4/spreadsheets/${SPREADSHEET_ID}/values/'${SHEET_NAME}'!A2:I50:clear`,
       {
         method: 'POST',
         headers: {
@@ -184,7 +190,7 @@ export async function saveRouteAssignmentsToGoogleSheet(
 
     // 2. Reescribir encabezados
     await fetch(
-      `https://sheets.googleapis.com/v4/spreadsheets/${SPREADSHEET_ID}/values/'${SHEET_NAME}'!A1:G1?valueInputOption=USER_ENTERED`,
+      `https://sheets.googleapis.com/v4/spreadsheets/${SPREADSHEET_ID}/values/'${SHEET_NAME}'!A1:I1?valueInputOption=USER_ENTERED`,
       {
         method: 'PUT',
         headers: {
@@ -198,7 +204,7 @@ export async function saveRouteAssignmentsToGoogleSheet(
     // 3. Escribir filas
     if (rows.length > 0) {
       const writeRes = await fetch(
-        `https://sheets.googleapis.com/v4/spreadsheets/${SPREADSHEET_ID}/values/'${SHEET_NAME}'!A2:G${rows.length + 1}?valueInputOption=USER_ENTERED`,
+        `https://sheets.googleapis.com/v4/spreadsheets/${SPREADSHEET_ID}/values/'${SHEET_NAME}'!A2:I${rows.length + 1}?valueInputOption=USER_ENTERED`,
         {
           method: 'PUT',
           headers: {
@@ -216,7 +222,7 @@ export async function saveRouteAssignmentsToGoogleSheet(
       }
     }
 
-    console.log(`[routeAssignments] ✅ ${rows.length} asignaciones de rutas fijadas y respaldadas en Google Sheets.`);
+    console.log(`[routeAssignments] ✅ ${rows.length} asignaciones y estatus de rutas fijados y respaldados en Google Sheets.`);
     return { success: true, count: rows.length };
   } catch (err: any) {
     console.error('[routeAssignments] Error en saveRouteAssignmentsToGoogleSheet:', err.message);
@@ -225,18 +231,19 @@ export async function saveRouteAssignmentsToGoogleSheet(
 }
 
 /**
- * Carga las asignaciones fijas de choferes desde la pestaña 'Asignacion_Rutas' de Google Sheets.
+ * Carga las asignaciones fijas de choferes y estatus de rutas desde la pestaña 'Asignacion_Rutas' de Google Sheets.
  */
 export async function loadRouteAssignmentsFromGoogleSheet(): Promise<{
   routeEmployees: Record<string, string>;
   baseSalaries: Record<string, number>;
+  routeStatuses: Record<string, { isAuthorized: boolean; isDelivery: boolean }>;
 } | null> {
   try {
     const token = await getGoogleAccessToken();
     if (!token) return null;
 
     const res = await fetch(
-      `https://sheets.googleapis.com/v4/spreadsheets/${SPREADSHEET_ID}/values/'${SHEET_NAME}'!A2:G50`,
+      `https://sheets.googleapis.com/v4/spreadsheets/${SPREADSHEET_ID}/values/'${SHEET_NAME}'!A2:I50`,
       { headers: { Authorization: `Bearer ${token}` } }
     );
     if (!res.ok) return null;
@@ -247,12 +254,24 @@ export async function loadRouteAssignmentsFromGoogleSheet(): Promise<{
 
     const routeEmployees: Record<string, string> = {};
     const baseSalaries: Record<string, number> = {};
+    const routeStatuses: Record<string, { isAuthorized: boolean; isDelivery: boolean }> = {};
+
+    const parseYesNo = (val: string): boolean | null => {
+      const s = (val || '').trim().toLowerCase();
+      if (!s) return null;
+      if (['sí', 'si', 'true', '1', 'activa', 'activo', 'yes'].includes(s)) return true;
+      if (['no', 'false', '0', 'deshabilitada', 'inactiva', 'inactivo'].includes(s)) return false;
+      return null;
+    };
 
     for (const r of rows) {
       const routeId = (r[0] || '').trim();
       const routeName = (r[1] || '').trim();
       let empNombre = (r[2] || '').trim();
       const salBase = parseFloat(r[3]);
+      const estatusStr = (r[4] || '').trim().toLowerCase();
+      const authParsed = parseYesNo(r[7] || '');
+      const delivParsed = parseYesNo(r[8] || '');
 
       if (empNombre === '-- Sin chofer asignado --' || empNombre === 'Sin chofer') {
         empNombre = '';
@@ -265,7 +284,7 @@ export async function loadRouteAssignmentsFromGoogleSheet(): Promise<{
           if (routeName) routeEmployees[routeName] = empNombre;
           if (numId) {
             routeEmployees[numId] = empNombre;
-            routeEmployees[`Ruta ${numId}`] = empNombre;
+            if (!routeName) routeEmployees[`Ruta ${numId}`] = empNombre;
           }
         }
         if (!isNaN(salBase) && salBase > 0) {
@@ -273,14 +292,25 @@ export async function loadRouteAssignmentsFromGoogleSheet(): Promise<{
           if (routeName) baseSalaries[routeName] = salBase;
           if (numId) {
             baseSalaries[numId] = salBase;
-            baseSalaries[`Ruta ${numId}`] = salBase;
+            if (!routeName) baseSalaries[`Ruta ${numId}`] = salBase;
           }
+        }
+
+        // Restaurar estatus exacto (Autorizada / Es de Reparto) sin confundir IDs con nombres
+        if (authParsed !== null || delivParsed !== null || estatusStr) {
+          const fallbackActive = estatusStr !== 'deshabilitada' && estatusStr !== 'inactiva';
+          const statusObj = {
+            isAuthorized: authParsed !== null ? authParsed : fallbackActive,
+            isDelivery: delivParsed !== null ? delivParsed : fallbackActive
+          };
+          routeStatuses[routeId] = statusObj;
+          if (routeName) routeStatuses[routeName] = statusObj;
         }
       }
     }
 
-    console.log(`[routeAssignments] Se recuperaron ${Object.keys(routeEmployees).length} asignaciones de rutas desde Google Sheets.`);
-    return { routeEmployees, baseSalaries };
+    console.log(`[routeAssignments] Se recuperaron ${Object.keys(routeEmployees).length} asignaciones y ${Object.keys(routeStatuses).length} estatus de rutas desde Google Sheets.`);
+    return { routeEmployees, baseSalaries, routeStatuses };
   } catch (err: any) {
     console.error('[routeAssignments] Error leyendo Asignacion_Rutas de Google Sheets:', err.message);
     return null;
