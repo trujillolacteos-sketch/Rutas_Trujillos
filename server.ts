@@ -314,6 +314,73 @@ async function initPersistentDatabase() {
   } catch (sheetErr: any) {
     console.warn("Google Sheets Users notice (continuing with local state):", sheetErr.message);
   }
+  // Helper para enriquecer logs de omisión con cliente y distancia GPS real (también recupera registros históricos)
+  const calcHaversineMeters = (lat1: number, lon1: number, lat2: number, lon2: number): number => {
+    const R = 6371e3;
+    const p1 = (lat1 * Math.PI) / 180;
+    const p2 = (lat2 * Math.PI) / 180;
+    const dp = ((lat2 - lat1) * Math.PI) / 180;
+    const dl = ((lon2 - lon1) * Math.PI) / 180;
+    const a = Math.sin(dp / 2) * Math.sin(dp / 2) + Math.cos(p1) * Math.cos(p2) * Math.sin(dl / 2) * Math.sin(dl / 2);
+    return Math.round(R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
+  };
+
+  const normalizeNameForLookup = (s: string) =>
+    String(s || '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase();
+
+  const enrichOmissionLog = (log: any, clients: any[]) => {
+    if (!log || log.type !== 'omision') return log;
+    const enriched = { ...log };
+    if ((!enriched.clientName || !enriched.reason) && enriched.notes) {
+      const m = String(enriched.notes).match(/Cliente omitido\s*\(([^)]+)\)\s*:\s*(.+)/i);
+      if (m) {
+        if (!enriched.reason) enriched.reason = m[1].trim();
+        if (!enriched.clientName) enriched.clientName = m[2].trim();
+      }
+    }
+    let matchedClient: any = null;
+    if (enriched.clientId) {
+      matchedClient = (clients || []).find((c: any) => String(c.id) === String(enriched.clientId));
+    }
+    if (!matchedClient && enriched.clientName) {
+      const targetNorm = normalizeNameForLookup(enriched.clientName);
+      matchedClient =
+        (clients || []).find((c: any) => normalizeNameForLookup(c.name) === targetNorm) ||
+        (clients || []).find((c: any) => {
+          const cn = normalizeNameForLookup(c.name);
+          return cn && targetNorm && (cn.includes(targetNorm) || targetNorm.includes(cn));
+        });
+    }
+    if (matchedClient) {
+      if (!enriched.clientId) enriched.clientId = matchedClient.id;
+      if (!enriched.clientName) enriched.clientName = matchedClient.name;
+      if ((!enriched.clientLat || !enriched.clientLng) && matchedClient.lat && matchedClient.lng) {
+        enriched.clientLat = Number(matchedClient.lat);
+        enriched.clientLng = Number(matchedClient.lng);
+      }
+    }
+    if (
+      (typeof enriched.distanceToClient !== 'number' || !Number.isFinite(enriched.distanceToClient)) &&
+      enriched.lat &&
+      enriched.lng &&
+      enriched.clientLat &&
+      enriched.clientLng
+    ) {
+      enriched.distanceToClient = calcHaversineMeters(
+        Number(enriched.lat),
+        Number(enriched.lng),
+        Number(enriched.clientLat),
+        Number(enriched.clientLng)
+      );
+    }
+    return enriched;
+  };
+
   // Google Sheets Tracking Persistence (Mente Colmena Permanente en tu Google Sheet)
   try {
     const currentState = loadState();
@@ -323,11 +390,14 @@ async function initPersistentDatabase() {
       const existingMap = new Map<string, any>();
       (currentState.trackingLogs || []).forEach((l: any) => {
         const k = l.id || `${l.routeId}_${l.timestamp}`;
-        existingMap.set(k, l);
+        existingMap.set(k, enrichOmissionLog(l, currentState.clients || []));
       });
       sheetLogs.forEach((l: any) => {
         const k = l.id || `${l.routeId}_${l.timestamp}`;
-        existingMap.set(k, l);
+        const prev = existingMap.get(k);
+        // Preservar campos de auditoría ya conocidos al fusionar con la hoja
+        const merged = prev ? { ...prev, ...l } : l;
+        existingMap.set(k, enrichOmissionLog(merged, currentState.clients || []));
       });
       currentState.trackingLogs = Array.from(existingMap.values()).sort(
         (a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()
@@ -885,6 +955,44 @@ async function startServer() {
       
       const state = loadState();
       if (!state.trackingLogs) state.trackingLogs = [];
+      // Si es omisión y llegó sin distancia o sin coordenadas del cliente, calcularlas contra state.clients
+      if (log.type === 'omision') {
+        if ((!log.clientName || !log.reason) && log.notes) {
+          const m = String(log.notes).match(/Cliente omitido\s*\(([^)]+)\)\s*:\s*(.+)/i);
+          if (m) {
+            if (!log.reason) log.reason = m[1].trim();
+            if (!log.clientName) log.clientName = m[2].trim();
+          }
+        }
+        const matchedClient =
+          (log.clientId ? (state.clients || []).find((c: any) => String(c.id) === String(log.clientId)) : null) ||
+          (log.clientName
+            ? (state.clients || []).find((c: any) => String(c.name || '').trim().toLowerCase() === String(log.clientName).trim().toLowerCase())
+            : null);
+        if (matchedClient) {
+          if (!log.clientId) log.clientId = matchedClient.id;
+          if (!log.clientName) log.clientName = matchedClient.name;
+          if ((!log.clientLat || !log.clientLng) && matchedClient.lat && matchedClient.lng) {
+            log.clientLat = Number(matchedClient.lat);
+            log.clientLng = Number(matchedClient.lng);
+          }
+        }
+        if (
+          (typeof log.distanceToClient !== 'number' || !Number.isFinite(log.distanceToClient)) &&
+          log.lat &&
+          log.lng &&
+          log.clientLat &&
+          log.clientLng
+        ) {
+          const R = 6371e3;
+          const p1 = (Number(log.lat) * Math.PI) / 180;
+          const p2 = (Number(log.clientLat) * Math.PI) / 180;
+          const dp = ((Number(log.clientLat) - Number(log.lat)) * Math.PI) / 180;
+          const dl = ((Number(log.clientLng) - Number(log.lng)) * Math.PI) / 180;
+          const a = Math.sin(dp / 2) * Math.sin(dp / 2) + Math.cos(p1) * Math.cos(p2) * Math.sin(dl / 2) * Math.sin(dl / 2);
+          log.distanceToClient = Math.round(R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
+        }
+      }
       state.trackingLogs.push(log);
       saveState(state);
 
@@ -938,24 +1046,8 @@ async function startServer() {
     const routeId = parseInt(req.params.routeId);
     if (!isNaN(routeId) && routeId > 0) {
       const configId = ROUTE_TO_CONFIG_MAP[routeId] || routeId;
-      try {
-        await reconcileSinglePosSession(configId);
-      } catch (err: any) {
-        console.warn(`[POS Open Route ${routeId}] Advertencia reconciliando sesión:`, err?.message || err);
-      }
-
-      const clientId = req.query.clientId ? parseInt(String(req.query.clientId)) : null;
-      const clientName = req.query.clientName ? String(req.query.clientName) : '';
-
-      let targetUrl = `https://lacteos-trujillos2.odoo.com/pos/ui?config_id=${configId}`;
-      if (clientId) {
-        targetUrl += `&partner_id=${clientId}&customer_id=${clientId}`;
-      }
-      if (clientName) {
-        targetUrl += `&customer_name=${encodeURIComponent(clientName)}`;
-      }
-
-      return res.redirect(targetUrl);
+      // Redirección limpia directa a la sesión TPV configurada sin sobreescribir el usuario de una sesión activa
+      return res.redirect(`https://lacteos-trujillos2.odoo.com/pos/ui?config_id=${configId}`);
     }
     return res.redirect('https://lacteos-trujillos2.odoo.com/pos/ui');
   });

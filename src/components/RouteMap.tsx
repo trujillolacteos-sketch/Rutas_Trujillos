@@ -128,29 +128,43 @@ function MapUpdater({
   const isFirstRef = useRef(true);
   const lastTargetZoomRef = useRef(targetZoom);
   const userInteractedTimeoutRef = useRef<any>(null);
+  const isProgrammaticMoveRef = useRef(false);
 
-  // Detectar interacción manual del usuario (arrastre o pellizco para zoom)
+  // Detectar interacción manual del usuario (arrastre, pellizco o botones +/- de zoom)
+  // Otorga 15 segundos completos para explorar libremente y reinicia el reloj en cada movimiento manual
   useEffect(() => {
-    const handleUserInteractionStart = () => {
+    const scheduleResume = () => {
+      if (isProgrammaticMoveRef.current) return;
       setIsUserInteracting(true);
       if (userInteractedTimeoutRef.current) {
         clearTimeout(userInteractedTimeoutRef.current);
       }
-      // Reanuda el seguimiento automático tras 8 segundos sin interacción
+      // Reanuda el seguimiento automático tras 15 segundos sin interacción manual
       userInteractedTimeoutRef.current = setTimeout(() => {
         setIsUserInteracting(false);
-      }, 8000);
+      }, 15000);
     };
 
-    map.on('dragstart', handleUserInteractionStart);
-    map.on('zoomstart', (e: any) => {
-      if (e.originalEvent) {
-        handleUserInteractionStart();
+    const handleMoveEnd = () => {
+      if (isProgrammaticMoveRef.current) {
+        isProgrammaticMoveRef.current = false;
       }
-    });
+    };
+
+    map.on('dragstart', scheduleResume);
+    map.on('drag', scheduleResume);
+    map.on('dragend', scheduleResume);
+    map.on('zoomstart', scheduleResume);
+    map.on('zoomend', scheduleResume);
+    map.on('moveend', handleMoveEnd);
 
     return () => {
-      map.off('dragstart', handleUserInteractionStart);
+      map.off('dragstart', scheduleResume);
+      map.off('drag', scheduleResume);
+      map.off('dragend', scheduleResume);
+      map.off('zoomstart', scheduleResume);
+      map.off('zoomend', scheduleResume);
+      map.off('moveend', handleMoveEnd);
       if (userInteractedTimeoutRef.current) {
         clearTimeout(userInteractedTimeoutRef.current);
       }
@@ -162,13 +176,15 @@ function MapUpdater({
     if (!center) return;
 
     if (isFirstRef.current) {
+      isProgrammaticMoveRef.current = true;
       map.setView(center, targetZoom);
       lastTargetZoomRef.current = targetZoom;
       isFirstRef.current = false;
+      setTimeout(() => { isProgrammaticMoveRef.current = false; }, 350);
       return;
     }
 
-    // Si el usuario movió el mapa con sus dedos, pausar para no pelear con su mano
+    // Si el usuario está explorando el mapa manualmente, respetar su vista durante 15 s
     if (isUserInteracting) return;
 
     const currentZoom = map.getZoom();
@@ -176,15 +192,19 @@ function MapUpdater({
 
     // Si el cambio de zoom es perceptible (>= 0.4 niveles), usar flyTo suave
     if (zoomDiff >= 0.4) {
+      isProgrammaticMoveRef.current = true;
       map.flyTo(center, targetZoom, {
         animate: true,
         duration: 1.2,
         easeLinearity: 0.25,
       });
       lastTargetZoomRef.current = targetZoom;
+      setTimeout(() => { isProgrammaticMoveRef.current = false; }, 1400);
     } else {
       // Si el zoom no ha cambiado significativamente, desplazar suavemente
+      isProgrammaticMoveRef.current = true;
       map.panTo(center, { animate: true, duration: 0.8 });
+      setTimeout(() => { isProgrammaticMoveRef.current = false; }, 950);
     }
   }, [center, targetZoom, isUserInteracting, map]);
 
@@ -275,12 +295,14 @@ function RoutingMachine({ start, end, isMuted, voiceVolume }: { start: [number, 
   const routingControlRef = React.useRef<any>(null);
   const lastInstructionRef = React.useRef<string | null>(null);
   const lastRoutedStartRef = React.useRef<[number, number] | null>(null);
+  const lastRoutedEndRef = React.useRef<[number, number] | null>(null);
 
   useEffect(() => {
     if (!start || !end) return;
 
     if (!routingControlRef.current) {
       lastRoutedStartRef.current = start;
+      lastRoutedEndRef.current = end;
       // @ts-ignore
       routingControlRef.current = L.Routing.control({
         waypoints: [
@@ -361,15 +383,17 @@ function RoutingMachine({ start, end, isMuted, voiceVolume }: { start: [number, 
       });
     } else {
       const dist = lastRoutedStartRef.current ? getDistance(start[0], start[1], lastRoutedStartRef.current[0], lastRoutedStartRef.current[1]) : 1000;
+      const endChanged = !lastRoutedEndRef.current || lastRoutedEndRef.current[0] !== end[0] || lastRoutedEndRef.current[1] !== end[1];
       
-      // Solo recalcular ruta si el usuario se movió más de 30 metros desde el último recálculo
-      // para evitar bloqueos del servidor de LRM
+      // Optimización de datos y recursos:
+      // - Si cambió el cliente destino, recalcular de inmediato.
+      // - Si es el mismo destino, SOLO recalcular cuando el vehículo realmente se desplazó > 35 m y pasaron >= 12 s (nunca recalculando estando detenido).
       const now = Date.now();
-      const timeSinceLast = (window as any)._lastRoutedTime ? now - (window as any)._lastRoutedTime : 10000;
-      // Recalcular ruta si el usuario se movió más de 15 metros o pasaron 10 segundos
-      if (dist > 15 || timeSinceLast > 10000) {
+      const timeSinceLast = (window as any)._lastRoutedTime ? now - (window as any)._lastRoutedTime : 15000;
+      if (endChanged || (dist > 35 && timeSinceLast > 12000)) {
         (window as any)._lastRoutedTime = now;
         lastRoutedStartRef.current = start;
+        lastRoutedEndRef.current = end;
         routingControlRef.current.setWaypoints([
           L.latLng(start[0], start[1]),
           L.latLng(end[0], end[1])
@@ -430,7 +454,6 @@ export default function RouteMap({
 }: RouteMapProps) {
   const [center, setCenter] = useState<[number, number]>([20.659698, -103.349609]); // Default Guadalajara
   const [isUserInteracting, setIsUserInteracting] = useState(false);
-  const [showRoadGeometry, setShowRoadGeometry] = useState(true);
   const [internalSpeed, setInternalSpeed] = useState<number>(0);
   const lastLocationRef = useRef<{ lat: number; lng: number; time: number } | null>(null);
 
@@ -498,8 +521,6 @@ export default function RouteMap({
     return out;
   }, [routeGeometries, visits, selectedDay]);
 
-  const hasAnyRoadGeom = Object.keys(decodedRoadPaths).length > 0;
-
   // Resumen agregado de kilómetros reales y tiempo estimado para las rutas visibles
   const visibleRoadSummary = useMemo(() => {
     if (!routeMetrics) return null;
@@ -550,10 +571,10 @@ export default function RouteMap({
           setIsUserInteracting={setIsUserInteracting}
         />
 
-        {/* Polylines: trazo real por vías habilitadas (cacheado para offline) con respaldo a línea directa */}
+        {/* Polylines: siempre sobre vías reales habilitadas (respaldo offline silencioso si no hay geometría cacheada) */}
         {Object.entries(groupedVisits).map(([groupKey, group], index) => {
           const color = polylineColors[index % polylineColors.length];
-          const roadCoords = showRoadGeometry ? decodedRoadPaths[groupKey] : null;
+          const roadCoords = decodedRoadPaths[groupKey];
           if (roadCoords && roadCoords.length > 1) {
             return (
               <React.Fragment key={`road-${groupKey}`}>
@@ -589,12 +610,12 @@ export default function RouteMap({
           <RoutingMachine start={userLocation} end={[activeVisit.lat, activeVisit.lng]} isMuted={isMuted} voiceVolume={voiceVolume} />
         )}
 
-        {/* Geofence for active visit */}
+        {/* Geofence estricto de 20 metros para llegada con el cliente */}
         {activeVisit && activeVisit.lat !== 0 && activeVisit.lng !== 0 && (
           <Circle 
             center={[activeVisit.lat, activeVisit.lng]} 
-            radius={100} // 100 meters
-            pathOptions={{ color: '#10b981', fillColor: '#10b981', fillOpacity: 0.2, weight: 2 }}
+            radius={20}
+            pathOptions={{ color: '#10b981', fillColor: '#10b981', fillOpacity: 0.22, weight: 2 }}
           />
         )}
 
@@ -643,31 +664,15 @@ export default function RouteMap({
         )}
       </MapContainer>
 
-      {/* Pill flotante discreto con distancia/tiempo real por calles y selector de trazo */}
-      {(visibleRoadSummary || hasAnyRoadGeom) && (
-        <div className="absolute top-3 left-14 z-[999] flex items-center gap-1.5 flex-wrap">
-          {visibleRoadSummary && (
-            <div className="bg-white/95 backdrop-blur-md text-slate-800 px-3 py-1.5 rounded-2xl shadow-lg border border-slate-200/80 flex items-center gap-2 text-xs font-bold">
-              <span className={`w-2 h-2 rounded-full ${visibleRoadSummary.isOsrm ? 'bg-emerald-500' : 'bg-amber-400'}`}></span>
-              <span>{visibleRoadSummary.km} km</span>
-              <span className="text-slate-300">•</span>
-              <span className="text-slate-600">{visibleRoadSummary.timeStr}</span>
-            </div>
-          )}
-          {hasAnyRoadGeom && (
-            <button
-              type="button"
-              onClick={() => setShowRoadGeometry((prev) => !prev)}
-              className={`px-2.5 py-1.5 rounded-2xl shadow-lg border text-[11px] font-bold transition-colors ${
-                showRoadGeometry
-                  ? 'bg-blue-600 text-white border-blue-700 hover:bg-blue-700'
-                  : 'bg-white/95 text-slate-700 border-slate-200 hover:bg-slate-50'
-              }`}
-              title="Cambiar entre trazo sobre calles reales y línea directa"
-            >
-              {showRoadGeometry ? '🛣️ Vías Reales' : '📏 Lineal'}
-            </button>
-          )}
+      {/* Pill flotante discreto con distancia y tiempo real por vías habilitadas */}
+      {visibleRoadSummary && (
+        <div className="absolute top-3 left-14 z-[999] pointer-events-none flex items-center gap-1.5">
+          <div className="bg-white/95 backdrop-blur-md text-slate-800 px-3 py-1.5 rounded-2xl shadow-lg border border-slate-200/80 flex items-center gap-2 text-xs font-bold">
+            <span className={`w-2 h-2 rounded-full ${visibleRoadSummary.isOsrm ? 'bg-emerald-500' : 'bg-amber-400'}`}></span>
+            <span>{visibleRoadSummary.km} km</span>
+            <span className="text-slate-300">•</span>
+            <span className="text-slate-600">{visibleRoadSummary.timeStr}</span>
+          </div>
         </div>
       )}
 

@@ -54,6 +54,27 @@ function calculateTotalDistanceKm(logs: { lat: number; lng: number }[]): number 
   return Math.round(totalKm * 10) / 10;
 }
 
+function calculateDistanceMeters(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const R = 6371e3;
+  const p1 = (lat1 * Math.PI) / 180;
+  const p2 = (lat2 * Math.PI) / 180;
+  const dp = ((lat2 - lat1) * Math.PI) / 180;
+  const dl = ((lon2 - lon1) * Math.PI) / 180;
+  const a =
+    Math.sin(dp / 2) * Math.sin(dp / 2) +
+    Math.cos(p1) * Math.cos(p2) * Math.sin(dl / 2) * Math.sin(dl / 2);
+  return Math.round(R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
+}
+
+function normalizeClientLookup(name: string): string {
+  return String(name || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
 export default function ReportsView({ state }: { state: AppState }) {
   const [selectedRoute, setSelectedRoute] = useState<number | null>(
     state.routes.length > 0 ? state.routes[0].id : null
@@ -101,9 +122,9 @@ export default function ReportsView({ state }: { state: AppState }) {
     );
   }, [state.trackingLogs, selectedRoute, selectedWeek, selectedPeriod]);
 
-  // Filter omission logs (can be for selectedRoute or all routes in the period)
+  // Filter and enrich omission logs (recupera cliente, motivo y distancia GPS real incluso en registros históricos)
   const omissionLogs = useMemo(() => {
-    return (
+    const raw =
       state.trackingLogs?.filter((l) => {
         if (l.type !== 'omision') return false;
         if (selectedRoute && l.routeId !== selectedRoute) return false;
@@ -116,9 +137,67 @@ export default function ReportsView({ state }: { state: AppState }) {
           if (logDay !== selectedPeriod) return false;
         }
         return true;
-      }) || []
-    );
-  }, [state.trackingLogs, selectedRoute, selectedWeek, selectedPeriod]);
+      }) || [];
+
+    return raw.map((l) => {
+      let clientId = l.clientId;
+      let clientName = l.clientName;
+      let reason = l.reason;
+      let clientLat = l.clientLat;
+      let clientLng = l.clientLng;
+      let distanceToClient = l.distanceToClient;
+
+      if ((!clientName || !reason) && l.notes) {
+        const match = String(l.notes).match(/Cliente omitido\s*\(([^)]+)\)\s*:\s*(.+)/i);
+        if (match) {
+          if (!reason) reason = match[1].trim();
+          if (!clientName) clientName = match[2].trim();
+        }
+      }
+
+      let matchedClient = clientId
+        ? state.clients.find((c) => String(c.id) === String(clientId))
+        : undefined;
+      if (!matchedClient && clientName) {
+        const normTarget = normalizeClientLookup(clientName);
+        matchedClient =
+          state.clients.find((c) => normalizeClientLookup(c.name) === normTarget) ||
+          state.clients.find((c) => {
+            const cn = normalizeClientLookup(c.name);
+            return cn && normTarget && (cn.includes(normTarget) || normTarget.includes(cn));
+          });
+      }
+
+      if (matchedClient) {
+        if (!clientId) clientId = matchedClient.id;
+        if (!clientName) clientName = matchedClient.name;
+        if ((!clientLat || !clientLng) && matchedClient.lat && matchedClient.lng) {
+          clientLat = matchedClient.lat;
+          clientLng = matchedClient.lng;
+        }
+      }
+
+      if (
+        (typeof distanceToClient !== 'number' || !Number.isFinite(distanceToClient)) &&
+        l.lat &&
+        l.lng &&
+        clientLat &&
+        clientLng
+      ) {
+        distanceToClient = calculateDistanceMeters(l.lat, l.lng, clientLat, clientLng);
+      }
+
+      return {
+        ...l,
+        clientId,
+        clientName,
+        reason,
+        clientLat,
+        clientLng,
+        distanceToClient,
+      };
+    });
+  }, [state.trackingLogs, state.clients, selectedRoute, selectedWeek, selectedPeriod]);
 
   const filteredOmissionLogs = useMemo(() => {
     if (omissionReasonFilter === 'all') return omissionLogs;
@@ -633,11 +712,11 @@ export default function ReportsView({ state }: { state: AppState }) {
                               {routeName}
                             </td>
                             <td className="px-4 py-3">
-                              <span className="font-bold text-slate-800 block truncate max-w-[220px]" title={log.clientName}>
-                                {log.clientName || `Cliente #${log.clientId}`}
+                              <span className="font-bold text-slate-800 block truncate max-w-[220px]" title={log.clientName || log.notes}>
+                                {log.clientName || (log.clientId ? `Cliente #${log.clientId}` : 'Cliente sin identificar')}
                               </span>
                               <span className="text-[11px] text-slate-400">
-                                ID: {log.clientId}
+                                {log.clientId ? `ID: ${log.clientId}` : 'ID no registrado'}
                               </span>
                             </td>
                             <td className="px-4 py-3">

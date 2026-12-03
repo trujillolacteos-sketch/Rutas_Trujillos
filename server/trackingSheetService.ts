@@ -15,11 +15,20 @@ const HEADERS = [
   'Longitud',
   'Duración (seg)',
   'Notas / Motivo',
-  'Fecha Registro'
+  'Fecha Registro',
+  'ID Cliente',
+  'Cliente',
+  'Motivo',
+  'Lat Cliente',
+  'Lng Cliente',
+  'Distancia (m)'
 ];
 
+let headersSyncedThisRun = false;
+
 /**
- * Verifica si la pestaña 'Tracking_Colmena' existe en Google Sheets; si no, la crea con sus encabezados.
+ * Verifica si la pestaña 'Historial_GPS' existe en Google Sheets; si no, la crea con sus encabezados A1:R1.
+ * Si ya existe, asegura una vez por ejecución que los encabezados extendidos (M1:R1) estén presentes.
  */
 async function ensureTrackingSheetExists(token: string): Promise<boolean> {
   try {
@@ -59,10 +68,12 @@ async function ensureTrackingSheetExists(token: string): Promise<boolean> {
         console.error('[trackingSheetService] Error al crear pestaña:', await addRes.text());
         return false;
       }
+      headersSyncedThisRun = false;
+    }
 
-      // Escribir encabezados
+    if (!headersSyncedThisRun) {
       await fetch(
-        `https://sheets.googleapis.com/v4/spreadsheets/${SPREADSHEET_ID}/values/${encodeURIComponent(SHEET_NAME)}!A1:I1?valueInputOption=USER_ENTERED`,
+        `https://sheets.googleapis.com/v4/spreadsheets/${SPREADSHEET_ID}/values/${encodeURIComponent(SHEET_NAME)}!A1:R1?valueInputOption=USER_ENTERED`,
         {
           method: 'PUT',
           headers: {
@@ -70,12 +81,13 @@ async function ensureTrackingSheetExists(token: string): Promise<boolean> {
             'Content-Type': 'application/json'
           },
           body: JSON.stringify({
-            range: `${SHEET_NAME}!A1:I1`,
+            range: `${SHEET_NAME}!A1:R1`,
             majorDimension: 'ROWS',
             values: [HEADERS]
           })
         }
       );
+      headersSyncedThisRun = true;
     }
     return true;
   } catch (err: any) {
@@ -85,7 +97,7 @@ async function ensureTrackingSheetExists(token: string): Promise<boolean> {
 }
 
 /**
- * Guarda uno o varios logs de tracking en la pestaña 'Tracking_Colmena' de Google Sheets.
+ * Guarda uno o varios logs de tracking en la pestaña 'Historial_GPS' de Google Sheets (incluyendo auditoría de omisiones).
  */
 export async function appendTrackingLogsToSheet(logs: any[]): Promise<boolean> {
   if (!logs || logs.length === 0) return true;
@@ -117,7 +129,13 @@ export async function appendTrackingLogsToSheet(logs: any[]): Promise<boolean> {
         log.lng !== undefined ? log.lng : '',
         log.duration || 0,
         log.notes || log.reason || '',
-        new Date().toISOString()
+        new Date().toISOString(),
+        log.clientId !== undefined && log.clientId !== null ? log.clientId : '',
+        log.clientName || '',
+        log.reason || '',
+        log.clientLat !== undefined && log.clientLat !== null ? log.clientLat : '',
+        log.clientLng !== undefined && log.clientLng !== null ? log.clientLng : '',
+        typeof log.distanceToClient === 'number' && Number.isFinite(log.distanceToClient) ? log.distanceToClient : ''
       ];
     });
 
@@ -152,6 +170,7 @@ export async function appendTrackingLogsToSheet(logs: any[]): Promise<boolean> {
 
 /**
  * Carga los logs históricos de tracking desde Google Sheets para restaurar el estado en caso de reinicio de servidor.
+ * Restaura los campos de auditoría de omisiones (M:R) y recupera automáticamente motivo y cliente desde Notas en filas anteriores.
  */
 export async function loadTrackingLogsFromSheet(limit = 1000): Promise<any[]> {
   try {
@@ -159,7 +178,7 @@ export async function loadTrackingLogsFromSheet(limit = 1000): Promise<any[]> {
     if (!token) return [];
 
     const res = await fetch(
-      `https://sheets.googleapis.com/v4/spreadsheets/${SPREADSHEET_ID}/values/${encodeURIComponent(SHEET_NAME)}!A2:L`,
+      `https://sheets.googleapis.com/v4/spreadsheets/${SPREADSHEET_ID}/values/${encodeURIComponent(SHEET_NAME)}!A2:R`,
       { headers: { Authorization: `Bearer ${token}` } }
     );
 
@@ -167,16 +186,45 @@ export async function loadTrackingLogsFromSheet(limit = 1000): Promise<any[]> {
     const data: any = await res.json();
     const rows = data.values || [];
 
-    const logs = rows.map((r: any[]) => ({
-      id: r[0] || Math.random().toString(36).substr(2, 9),
-      routeId: parseInt(r[1], 10) || r[1] || 1,
-      timestamp: r[3] || r[2] || new Date().toISOString(),
-      type: r[6] || r[3] || 'evento',
-      lat: parseFloat(r[7] || r[4]) || 0,
-      lng: parseFloat(r[8] || r[5]) || 0,
-      duration: parseInt(r[9] || r[6], 10) || 0,
-      notes: r[10] || r[7] || ''
-    }));
+    const logs = rows.map((r: any[]) => {
+      const type = r[6] || r[3] || 'evento';
+      const notes = r[10] || r[7] || '';
+      const parsedClientId = r[12] !== undefined && r[12] !== '' ? parseInt(String(r[12]), 10) : undefined;
+      let clientName: string | undefined = r[13] ? String(r[13]).trim() : undefined;
+      let reason: string | undefined = r[14] ? String(r[14]).trim() : undefined;
+      const parsedClientLat = r[15] !== undefined && r[15] !== '' ? parseFloat(String(r[15])) : undefined;
+      const parsedClientLng = r[16] !== undefined && r[16] !== '' ? parseFloat(String(r[16])) : undefined;
+      const parsedDist = r[17] !== undefined && r[17] !== '' ? Number(r[17]) : undefined;
+
+      // Recuperación retrocompatible para omisiones guardadas antes de extender columnas M:R
+      if (type === 'omision' && notes && (!clientName || !reason)) {
+        const match = String(notes).match(/Cliente omitido\s*\(([^)]+)\)\s*:\s*(.+)/i);
+        if (match) {
+          if (!reason) reason = match[1].trim();
+          if (!clientName) clientName = match[2].trim();
+        }
+      }
+
+      const logObj: any = {
+        id: r[0] || Math.random().toString(36).substr(2, 9),
+        routeId: parseInt(r[1], 10) || r[1] || 1,
+        timestamp: r[3] || r[2] || new Date().toISOString(),
+        type,
+        lat: parseFloat(r[7] || r[4]) || 0,
+        lng: parseFloat(r[8] || r[5]) || 0,
+        duration: parseInt(r[9] || r[6], 10) || 0,
+        notes
+      };
+
+      if (parsedClientId !== undefined && !isNaN(parsedClientId)) logObj.clientId = parsedClientId;
+      if (clientName) logObj.clientName = clientName;
+      if (reason) logObj.reason = reason;
+      if (parsedClientLat !== undefined && !isNaN(parsedClientLat)) logObj.clientLat = parsedClientLat;
+      if (parsedClientLng !== undefined && !isNaN(parsedClientLng)) logObj.clientLng = parsedClientLng;
+      if (parsedDist !== undefined && Number.isFinite(parsedDist)) logObj.distanceToClient = Math.round(parsedDist);
+
+      return logObj;
+    });
 
     // Retornar los más recientes limitados
     return logs.slice(-limit);

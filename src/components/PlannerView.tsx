@@ -37,9 +37,13 @@ export default function PlannerView({ state, role, user, setState }: { state: Ap
   const [selectedRoute, setSelectedRoute] = useState<number | null>(initialRouteId);
   const [selectedCity, setSelectedCity] = useState<string>("Todas");
   const [userLocation, setUserLocation] = useState<[number, number] | null>(null);
+  const [gpsAccuracy, setGpsAccuracy] = useState<number | null>(null);
   const [userSpeed, setUserSpeed] = useState<number>(0);
   const speedSamplesRef = useRef<number[]>([]);
   const lastPosTimeRef = useRef<{ lat: number; lng: number; time: number } | null>(null);
+  const activeVisitRef = useRef<PlannedVisit | undefined>(undefined);
+  const odooPosWindowRef = useRef<Window | null>(null);
+  const odooPosConfigRef = useRef<number | null>(null);
   const [distanceToNext, setDistanceToNext] = useState<number | null>(null);
   const [locationError, setLocationError] = useState<string | null>(null);
   const [routeStarted, setRouteStarted] = useState<boolean>(false);
@@ -236,37 +240,18 @@ export default function PlannerView({ state, role, user, setState }: { state: Ap
     return true;
   });
 
-  // AUTO-OPTIMIZATION based on current location
+  // Respetar estrictamente la secuencia precalculada por vías reales (OSRM) desde el servidor.
+  // NO reordenar en cada tick de GPS para evitar brincos entre clientes y recálculos continuos.
   const pendingVisits = filteredVisits.filter(v => v.status === 'PENDIENTE');
   const completedVisits = filteredVisits.filter(v => v.status !== 'PENDIENTE');
-  let orderedPendingVisits = [...pendingVisits];
-  if (pendingVisits.length > 1) {
-    let currentPos = userLocation ? { lat: userLocation[0], lng: userLocation[1] } : { lat: pendingVisits[0].lat, lng: pendingVisits[0].lng };
-    const unvisited = [...pendingVisits];
-    orderedPendingVisits = [];
-    while (unvisited.length > 0) {
-      let nearestIdx = 0;
-      let minDist = Infinity;
-      unvisited.forEach((v, idx) => {
-        const dLat = v.lat - currentPos.lat;
-        const dLng = v.lng - currentPos.lng;
-        const dist = dLat * dLat + dLng * dLng;
-        if (dist < minDist) {
-          minDist = dist;
-          nearestIdx = idx;
-        }
-      });
-      const nextVisit = unvisited.splice(nearestIdx, 1)[0];
-      orderedPendingVisits.push(nextVisit);
-      currentPos = { lat: nextVisit.lat, lng: nextVisit.lng };
-    }
-  }
+  const orderedPendingVisits = pendingVisits;
 
   filteredVisits = [...completedVisits, ...orderedPendingVisits];
 
   const activeVisit = orderedPendingVisits.length > 0 ? orderedPendingVisits[0] : undefined;
+  activeVisitRef.current = activeVisit;
 
-  // Track user location
+  // Track user location (sesión GPS estable: NO se reinicia cuando cambia activeVisit)
   useEffect(() => {
     if (!routeStarted) return;
 
@@ -282,27 +267,40 @@ export default function PlannerView({ state, role, user, setState }: { state: Ap
       watchId = navigator.geolocation.watchPosition(
         (position) => {
           setLocationError(null);
+          const accuracy = typeof position.coords.accuracy === 'number' ? position.coords.accuracy : 999;
           const coords: [number, number] = [position.coords.latitude, position.coords.longitude];
-          setUserLocation(coords);
+
+          // Filtrar lecturas de antena celular con error grave (> 50 m) si ya tenemos señal GPS fija
+          if (lastPosTimeRef.current && accuracy > 50) {
+            return;
+          }
+
+          const now = position.timestamp || Date.now();
+          let movedMeters = 999;
+          if (lastPosTimeRef.current) {
+            movedMeters = getDistance(
+              lastPosTimeRef.current.lat,
+              lastPosTimeRef.current.lng,
+              coords[0],
+              coords[1]
+            );
+          }
+
+          // Evitar jitter mínimo (< 4 m) cuando el vehículo está detenido para ahorrar CPU/red
+          const isFirstLock = !lastPosTimeRef.current;
+          if (isFirstLock || movedMeters >= 4 || accuracy < 20) {
+            setUserLocation(coords);
+            setGpsAccuracy(accuracy);
+          }
 
           // Cálculo y suavizado de velocidad del vehículo
-          const now = position.timestamp || Date.now();
           let instantSpeedKmh = 0;
-
           if (position.coords.speed !== null && position.coords.speed !== undefined && !isNaN(position.coords.speed) && position.coords.speed >= 0) {
             instantSpeedKmh = position.coords.speed * 3.6;
           } else if (lastPosTimeRef.current) {
             const dt = (now - lastPosTimeRef.current.time) / 1000;
-            if (dt > 0.4 && dt < 45) {
-              const distMeters = getDistance(
-                lastPosTimeRef.current.lat,
-                lastPosTimeRef.current.lng,
-                coords[0],
-                coords[1]
-              );
-              if (distMeters >= 2.5) {
-                instantSpeedKmh = (distMeters / dt) * 3.6;
-              }
+            if (dt > 0.5 && dt < 45 && movedMeters >= 4) {
+              instantSpeedKmh = (movedMeters / dt) * 3.6;
             }
           }
 
@@ -315,14 +313,17 @@ export default function PlannerView({ state, role, user, setState }: { state: Ap
           );
           setUserSpeed(smoothedSpeed);
 
-          lastPosTimeRef.current = {
-            lat: coords[0],
-            lng: coords[1],
-            time: now,
-          };
+          if (isFirstLock || movedMeters >= 4) {
+            lastPosTimeRef.current = {
+              lat: coords[0],
+              lng: coords[1],
+              time: now,
+            };
+          }
 
-          if (activeVisit && activeVisit.lat !== 0 && activeVisit.lng !== 0) {
-            const dist = getDistance(coords[0], coords[1], activeVisit.lat, activeVisit.lng);
+          const curTarget = activeVisitRef.current;
+          if (curTarget && curTarget.lat !== 0 && curTarget.lng !== 0) {
+            const dist = getDistance(coords[0], coords[1], curTarget.lat, curTarget.lng);
             setDistanceToNext(dist);
           } else {
             setDistanceToNext(null);
@@ -344,7 +345,7 @@ export default function PlannerView({ state, role, user, setState }: { state: Ap
           }
           setLocationError(errorMsg);
         },
-        { enableHighAccuracy: true, maximumAge: 2000, timeout: 15000 }
+        { enableHighAccuracy: true, maximumAge: 3000, timeout: 15000 }
       );
     } catch (err) {
       console.warn("Exception calling watchPosition:", err);
@@ -358,7 +359,7 @@ export default function PlannerView({ state, role, user, setState }: { state: Ap
         } catch (e) {}
       }
     };
-  }, [routeStarted, activeVisit?.id, activeVisit?.lat, activeVisit?.lng, activeVisit?.status, reachedVisit?.id]);
+  }, [routeStarted]);
 
 
   const [processedVisits, setProcessedVisits] = useState<Set<string>>(new Set());
@@ -368,14 +369,15 @@ export default function PlannerView({ state, role, user, setState }: { state: Ap
       const dist = getDistance(userLocation[0], userLocation[1], activeVisit.lat, activeVisit.lng);
       setDistanceToNext(dist);
       
-      // Auto check-in by proximity (within 50 meters)
-      if (dist <= 50 && !processedVisits.has(activeVisit.id) && (!reachedVisit || reachedVisit.id !== activeVisit.id)) {
+      // Auto check-in estricto: obliga al repartidor a estar a <= 20 metros con señal GPS confiable (<= 30 m de error)
+      const hasReliableAccuracy = gpsAccuracy === null || gpsAccuracy <= 30;
+      if (dist <= 20 && hasReliableAccuracy && !processedVisits.has(activeVisit.id) && (!reachedVisit || reachedVisit.id !== activeVisit.id)) {
         setReachedVisit(activeVisit);
       }
     } else {
       setDistanceToNext(null);
     }
-  }, [userLocation, activeVisit?.id, activeVisit?.lat, activeVisit?.lng, reachedVisit?.id, processedVisits]);
+  }, [userLocation, gpsAccuracy, activeVisit?.id, activeVisit?.lat, activeVisit?.lng, reachedVisit?.id, processedVisits]);
 
   const handleStatusChange = async (visit: PlannedVisit, status: string) => {
     // Actualizar de inmediato localmente (permite trabajar 100% sin conexión)
@@ -408,14 +410,35 @@ export default function PlannerView({ state, role, user, setState }: { state: Ap
     }
   };
 
-  const handleSkipVisit = (visit: PlannedVisit, reason: string) => {
-    // 1. Silent GPS capture
-    const driverLat = userLocation ? userLocation[0] : (lastLocationRef.current?.lat || 0);
-    const driverLng = userLocation ? userLocation[1] : (lastLocationRef.current?.lng || 0);
-    
+  const handleSkipVisit = async (visit: PlannedVisit, reason: string) => {
+    // 1. Captura GPS silenciosa (si aún no hay posición activa, hace una lectura rápida de respaldo)
+    let driverLat = userLocation ? userLocation[0] : (lastLocationRef.current?.lat || 0);
+    let driverLng = userLocation ? userLocation[1] : (lastLocationRef.current?.lng || 0);
+
+    if ((driverLat === 0 || driverLng === 0) && navigator.geolocation) {
+      try {
+        const pos = await new Promise<GeolocationPosition>((resolve, reject) => {
+          navigator.geolocation.getCurrentPosition(resolve, reject, {
+            enableHighAccuracy: true,
+            timeout: 3000,
+            maximumAge: 15000
+          });
+        });
+        driverLat = pos.coords.latitude;
+        driverLng = pos.coords.longitude;
+        lastLocationRef.current = { lat: driverLat, lng: driverLng, time: Date.now() };
+      } catch {
+        // Sin señal GPS disponible en este momento
+      }
+    }
+
+    const clientData = getClientData(visit.clientId);
+    const targetClientLat = visit.lat || clientData?.lat || 0;
+    const targetClientLng = visit.lng || clientData?.lng || 0;
+
     let distMeters: number | undefined = undefined;
-    if (driverLat !== 0 && driverLng !== 0 && visit.lat && visit.lng) {
-      distMeters = Math.round(getDistance(driverLat, driverLng, visit.lat, visit.lng));
+    if (driverLat !== 0 && driverLng !== 0 && targetClientLat !== 0 && targetClientLng !== 0) {
+      distMeters = Math.round(getDistance(driverLat, driverLng, targetClientLat, targetClientLng));
     }
 
     const log = {
@@ -430,8 +453,8 @@ export default function PlannerView({ state, role, user, setState }: { state: Ap
       reason: reason,
       clientId: visit.clientId,
       clientName: visit.clientName,
-      clientLat: visit.lat,
-      clientLng: visit.lng,
+      clientLat: targetClientLat || undefined,
+      clientLng: targetClientLng || undefined,
       distanceToClient: distMeters
     };
 
@@ -472,13 +495,7 @@ export default function PlannerView({ state, role, user, setState }: { state: Ap
       newVisits[currentActualIndex] = targetVisit;
       newVisits[targetActualIndex] = currentVisit;
 
-            apiFetch('/api/visits/reorder', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ newVisits })
-      }).catch(e => { if (e.message !== 'Failed to fetch') console.error(e) });
-      
-            apiFetch('/api/visits/reorder', {
+      apiFetch('/api/visits/reorder', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ newVisits })
@@ -614,23 +631,65 @@ export default function PlannerView({ state, role, user, setState }: { state: Ap
 
   const atRiskCount = visitsWithETA.filter(v => v.isAtRisk).length;
 
-  const getPosUrl = (routeId?: number | null, clientId?: number | null, clientName?: string | null) => {
-    const params = new URLSearchParams();
-    if (clientId) params.set('clientId', String(clientId));
-    if (clientName) params.set('clientName', clientName);
-    const qs = params.toString() ? `?${params.toString()}` : '';
-    if (routeId) {
-      return `/api/pos/open/${routeId}${qs}`;
+  const ROUTE_TO_ODOO_CONFIG: Record<number, number> = { 1: 1, 2: 2, 3: 3, 4: 5, 5: 9 };
+
+  const getDirectPosUrl = (routeId?: number | null) => {
+    if (routeId && routeId > 0) {
+      const configId = ROUTE_TO_ODOO_CONFIG[routeId] || routeId;
+      return `https://lacteos-trujillos2.odoo.com/pos/ui?config_id=${configId}`;
     }
-    return `https://lacteos-trujillos2.odoo.com/pos/ui${qs}`;
+    return 'https://lacteos-trujillos2.odoo.com/pos/ui';
   };
 
+  // Reutiliza la pestaña/sesión de Odoo POS ya iniciada en el equipo sin recargar ni pedir validación de nuevo
   const handleDirectOpenPos = (visit: PlannedVisit) => {
     if (visit?.clientName && navigator.clipboard) {
       navigator.clipboard.writeText(visit.clientName).catch(() => {});
     }
-    const url = getPosUrl(visit.routeId, visit.clientId, visit.clientName);
-    window.open(url, '_blank', 'noopener,noreferrer');
+    const configId = visit?.routeId ? (ROUTE_TO_ODOO_CONFIG[visit.routeId] || visit.routeId) : 0;
+    const directUrl = getDirectPosUrl(visit?.routeId);
+    const windowName = configId > 0 ? `odoo_pos_route_${configId}` : 'odoo_pos_trujillos';
+
+    // 1. Si ya tenemos la ventana del POS de esta ruta abierta en memoria, solo enfocarla sin recargar
+    if (
+      odooPosWindowRef.current &&
+      !odooPosWindowRef.current.closed &&
+      odooPosConfigRef.current === configId
+    ) {
+      odooPosWindowRef.current.focus();
+      return;
+    }
+
+    // 2. Intentar recuperar una pestaña POS con el mismo nombre ya abierta en el navegador (incluso si se recargó nuestra app)
+    const existingOrNewWin = window.open('', windowName);
+    if (existingOrNewWin) {
+      let needsLoad = false;
+      try {
+        // Si es pestaña recién creada (mismo origen about:blank), se puede leer location.href
+        const currentHref = existingOrNewWin.location.href;
+        needsLoad = !currentHref || currentHref === 'about:blank';
+      } catch {
+        // SecurityError indica que la pestaña ya está cargada en lacteos-trujillos2.odoo.com (sesión iniciada)
+        needsLoad = false;
+      }
+
+      if (needsLoad) {
+        existingOrNewWin.location.href = directUrl;
+      }
+
+      odooPosWindowRef.current = existingOrNewWin;
+      odooPosConfigRef.current = configId;
+      existingOrNewWin.focus();
+      return;
+    }
+
+    // 3. Fallback directo (sin noopener/noreferrer para permitir reutilizar la sesión del navegador)
+    const fallbackWin = window.open(directUrl, windowName);
+    if (fallbackWin) {
+      odooPosWindowRef.current = fallbackWin;
+      odooPosConfigRef.current = configId;
+      fallbackWin.focus();
+    }
   };
 
   const renderReachedModal = () => {
