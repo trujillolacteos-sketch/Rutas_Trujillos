@@ -3,6 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import { generateMasterPlan } from './server/algorithm';
+import { optimizeRouteOrderWithRoads } from './server/roadRoutingService.ts';
 import { executeKw, reconcileSinglePosSession } from './server/odoo';
 import { requireAuth, AuthRequest } from './src/middleware/auth.ts';
 import { startOdooSync, syncCommissions, loadLocalCommissions, saveLocalCommissions } from './server/odooSync.ts';
@@ -1022,6 +1023,98 @@ async function startServer() {
       res.json({ success: true });
     } else {
       res.status(400).json({ error: "Invalid payload" });
+    }
+  });
+
+  // Reordenamiento automático por vías reales (OSRM) desde la ubicación GPS actual del vehículo
+  app.post('/api/visits/resequence-road', async (req, res) => {
+    try {
+      const routeId = Number(req.body?.routeId);
+      const day = String(req.body?.day || '').trim();
+      const lat = Number(req.body?.lat);
+      const lng = Number(req.body?.lng);
+
+      if (!routeId || !day || !Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0)) {
+        return res.status(400).json({ error: 'Parámetros inválidos (routeId, day, lat, lng requeridos)' });
+      }
+
+      const state = loadState();
+      const pendingIndices: number[] = [];
+      const pendingVisits: any[] = [];
+      (state.visits || []).forEach((v: any, idx: number) => {
+        if (v.routeId === routeId && v.day === day && v.status === 'PENDIENTE') {
+          pendingIndices.push(idx);
+          pendingVisits.push(v);
+        }
+      });
+
+      if (pendingVisits.length === 0) {
+        return res.json({ success: true, unchanged: true, count: 0 });
+      }
+
+      const withCoords: { id: number; lat: number; lng: number; _visit: any }[] = [];
+      const withoutCoords: any[] = [];
+      pendingVisits.forEach((v, i) => {
+        if (v.lat && v.lng && Number(v.lat) !== 0 && Number(v.lng) !== 0) {
+          withCoords.push({ id: i + 1, lat: Number(v.lat), lng: Number(v.lng), _visit: v });
+        } else {
+          withoutCoords.push(v);
+        }
+      });
+
+      if (withCoords.length === 0) {
+        return res.json({ success: true, unchanged: true, count: pendingVisits.length });
+      }
+
+      const optResult = await optimizeRouteOrderWithRoads(
+        withCoords,
+        { lat, lng },
+        { skipDiskCache: true }
+      );
+
+      // Si OSRM no respondió, conservar la secuencia vial existente sin degradar a lineal
+      if (optResult.metrics.source !== 'osrm') {
+        return res.json({
+          success: true,
+          unchanged: true,
+          source: 'preserved',
+          count: pendingVisits.length
+        });
+      }
+
+      const reorderedPending = [...optResult.ordered.map((item) => item._visit), ...withoutCoords];
+      const now = Date.now();
+      const updatedVisits = [...state.visits];
+      pendingIndices.forEach((origIdx, pos) => {
+        if (reorderedPending[pos]) {
+          updatedVisits[origIdx] = { ...reorderedPending[pos], updatedAt: now };
+        }
+      });
+      state.visits = updatedVisits;
+
+      const geomKey = `${routeId}_${day}`;
+      if (!state.routeGeometries) state.routeGeometries = {};
+      if (!state.routeMetrics) state.routeMetrics = {};
+      if (optResult.polyline) {
+        state.routeGeometries[geomKey] = optResult.polyline;
+      }
+      state.routeMetrics[geomKey] = optResult.metrics;
+
+      saveState(state);
+
+      return res.json({
+        success: true,
+        unchanged: false,
+        source: 'osrm',
+        count: reorderedPending.length,
+        visits: state.visits,
+        routeGeometries: state.routeGeometries,
+        routeMetrics: state.routeMetrics,
+        stateVersion: state.stateVersion
+      });
+    } catch (err: any) {
+      console.error('[resequence-road] Error reordenando por vías reales:', err?.message || err);
+      return res.status(500).json({ error: 'Error al reordenar por vías reales' });
     }
   });
 

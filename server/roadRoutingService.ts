@@ -406,7 +406,8 @@ function solveDirectedTSP(costMatrix: number[][], n: number): number[] {
  */
 export async function optimizeRouteOrderWithRoads<T extends { id: number; lat: number; lng: number }>(
   clients: T[],
-  depot: GeoPoint
+  depot: GeoPoint,
+  options?: { skipDiskCache?: boolean }
 ): Promise<RoadOptimizationResult<T>> {
   if (clients.length === 0) {
     return {
@@ -418,19 +419,25 @@ export async function optimizeRouteOrderWithRoads<T extends { id: number; lat: n
 
   const pts: GeoPoint[] = [depot, ...clients.map((c) => ({ lat: c.lat, lng: c.lng }))];
   const n = pts.length;
+  const skipDiskCache = Boolean(options?.skipDiskCache);
 
-  // Firma determinística del conjunto de paradas para caché
-  const sigInput = `${depot.lat.toFixed(4)},${depot.lng.toFixed(4)}|` +
+  // Firma determinística del conjunto de paradas para caché (v2: overview=full por calles exactas)
+  const sigInput = `v2_full|${depot.lat.toFixed(4)},${depot.lng.toFixed(4)}|` +
     clients
       .map((c) => `${c.id}:${c.lat.toFixed(5)},${c.lng.toFixed(5)}`)
       .sort()
       .join(';');
   const cacheKey = crypto.createHash('md5').update(sigInput).digest('hex');
 
-  const cache = loadRoadCache();
-  const cached = cache[cacheKey];
-  // Caché válido por 7 días
-  if (cached && cached.metrics?.source === 'osrm' && Date.now() - (cached.savedAt || 0) < 7 * 24 * 3600 * 1000) {
+  const cache = skipDiskCache ? {} : loadRoadCache();
+  const cached = !skipDiskCache ? cache[cacheKey] : null;
+  // Caché válido por 7 días (solo entradas con geometría completa overview=full)
+  if (
+    cached &&
+    cached.geomDetail === 'full' &&
+    cached.metrics?.source === 'osrm' &&
+    Date.now() - (cached.savedAt || 0) < 7 * 24 * 3600 * 1000
+  ) {
     const byId = new Map(clients.map((c) => [c.id, c]));
     const restored = cached.orderedIds.map((id) => byId.get(Number(id))).filter(Boolean) as T[];
     if (restored.length === clients.length) {
@@ -529,14 +536,14 @@ export async function optimizeRouteOrderWithRoads<T extends { id: number; lat: n
       totalLinearM += haversineMeters(pts[a].lat, pts[a].lng, pts[b].lat, pts[b].lng);
     }
 
-    // Obtener geometría compacta real sobre calles para el mapa (y cachearla para uso offline)
+    // Obtener geometría completa real sobre calles (overview=full para respetar cada esquina y no cruzar manzanas)
     let polyline: string | null = null;
     try {
-      await sleep(250);
+      await sleep(150);
       const orderedCoordsStr = orderIdx
         .map((idx) => `${pts[idx].lng.toFixed(6)},${pts[idx].lat.toFixed(6)}`)
         .join(';');
-      const routeUrl = `${OSRM_BASE}/route/v1/driving/${orderedCoordsStr}?overview=simplified&geometries=polyline`;
+      const routeUrl = `${OSRM_BASE}/route/v1/driving/${orderedCoordsStr}?overview=full&geometries=polyline`;
       const routeData = await fetchWithTimeout(routeUrl, 12000);
       if (routeData && routeData.code === 'Ok' && routeData.routes?.[0]?.geometry) {
         polyline = routeData.routes[0].geometry;
@@ -559,16 +566,18 @@ export async function optimizeRouteOrderWithRoads<T extends { id: number; lat: n
       stopsCount: ordered.length
     };
 
-    cache[cacheKey] = {
-      orderedIds: ordered.map((c) => c.id),
-      polyline,
-      metrics,
-      savedAt: Date.now()
-    };
-    saveRoadCache(cache);
-
-    // Respetar rate-limit amigable en OSRM público
-    await sleep(250);
+    if (!skipDiskCache) {
+      cache[cacheKey] = {
+        orderedIds: ordered.map((c) => c.id),
+        polyline,
+        metrics,
+        geomDetail: 'full',
+        savedAt: Date.now()
+      };
+      saveRoadCache(cache);
+      // Respetar rate-limit amigable en OSRM público durante planeaciones masivas
+      await sleep(250);
+    }
 
     return { ordered, polyline, metrics };
   } catch (err: any) {

@@ -42,6 +42,9 @@ export default function PlannerView({ state, role, user, setState }: { state: Ap
   const speedSamplesRef = useRef<number[]>([]);
   const lastPosTimeRef = useRef<{ lat: number; lng: number; time: number } | null>(null);
   const activeVisitRef = useRef<PlannedVisit | undefined>(undefined);
+  const pendingVisitsRef = useRef<PlannedVisit[]>([]);
+  const initialRoadResequenceKeyRef = useRef<string | null>(null);
+  const isResequencingRoadRef = useRef<boolean>(false);
   const odooPosWindowRef = useRef<Window | null>(null);
   const odooPosConfigRef = useRef<number | null>(null);
   const [distanceToNext, setDistanceToNext] = useState<number | null>(null);
@@ -250,6 +253,7 @@ export default function PlannerView({ state, role, user, setState }: { state: Ap
 
   const activeVisit = orderedPendingVisits.length > 0 ? orderedPendingVisits[0] : undefined;
   activeVisitRef.current = activeVisit;
+  pendingVisitsRef.current = orderedPendingVisits;
 
   // Track user location (sesión GPS estable: NO se reinicia cuando cambia activeVisit)
   useEffect(() => {
@@ -362,20 +366,87 @@ export default function PlannerView({ state, role, user, setState }: { state: Ap
   }, [routeStarted]);
 
 
+  // Reordenamiento automático silencioso por vías reales (OSRM) desde una ubicación dada (con respaldo offline)
+  const resequencePendingByRealRoads = async (routeId: number, day: string, lat: number, lng: number) => {
+    if (!routeId || !day || !lat || !lng || isResequencingRoadRef.current) return;
+    isResequencingRoadRef.current = true;
+    try {
+      const res = await apiFetch('/api/visits/resequence-road', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ routeId, day, lat, lng })
+      });
+      if (!res.ok) return;
+      const data = await res.json().catch(() => null);
+      if (data && data.success && !data.unchanged && Array.isArray(data.visits)) {
+        setState((prev: AppState) => {
+          const updated = {
+            ...prev,
+            visits: data.visits,
+            routeGeometries: data.routeGeometries || prev.routeGeometries,
+            routeMetrics: data.routeMetrics || prev.routeMetrics,
+            stateVersion: data.stateVersion || prev.stateVersion
+          };
+          try { localStorage.setItem('offline_state', JSON.stringify(updated)); } catch {}
+          return updated;
+        });
+      }
+    } catch {
+      // Sin conexión u OSRM temporalmente inaccesible: conservar silenciosamente el orden en caché
+    } finally {
+      isResequencingRoadRef.current = false;
+    }
+  };
+
+  // Disparador 1: Al presionar "Iniciar Ruta", ordenar 1 sola vez los pendientes por vías reales desde el GPS inicial
+  useEffect(() => {
+    if (!routeStarted) {
+      initialRoadResequenceKeyRef.current = null;
+      return;
+    }
+    if (!userLocation || !selectedRoute || !selectedDay) return;
+    const runKey = `${selectedRoute}_${selectedDay}`;
+    if (initialRoadResequenceKeyRef.current === runKey) return;
+    if (pendingVisitsRef.current.length === 0) return;
+
+    initialRoadResequenceKeyRef.current = runKey;
+    resequencePendingByRealRoads(selectedRoute, selectedDay, userLocation[0], userLocation[1]);
+  }, [routeStarted, userLocation, selectedRoute, selectedDay]);
+
   const [processedVisits, setProcessedVisits] = useState<Set<string>>(new Set());
 
+  // Disparador 2: Geocerca estricta de <= 20 m para CUALQUIER cliente pendiente al que llegue el repartidor
   useEffect(() => {
-    if (userLocation && activeVisit && activeVisit.lat !== 0 && activeVisit.lng !== 0) {
+    if (!userLocation) {
+      setDistanceToNext(null);
+      return;
+    }
+
+    if (activeVisit && activeVisit.lat !== 0 && activeVisit.lng !== 0) {
       const dist = getDistance(userLocation[0], userLocation[1], activeVisit.lat, activeVisit.lng);
       setDistanceToNext(dist);
-      
-      // Auto check-in estricto: obliga al repartidor a estar a <= 20 metros con señal GPS confiable (<= 30 m de error)
-      const hasReliableAccuracy = gpsAccuracy === null || gpsAccuracy <= 30;
-      if (dist <= 20 && hasReliableAccuracy && !processedVisits.has(activeVisit.id) && (!reachedVisit || reachedVisit.id !== activeVisit.id)) {
-        setReachedVisit(activeVisit);
-      }
     } else {
       setDistanceToNext(null);
+    }
+
+    // Auto check-in estricto: obliga a estar a <= 20 metros con señal GPS confiable (<= 30 m de error)
+    const hasReliableAccuracy = gpsAccuracy === null || gpsAccuracy <= 30;
+    if (!hasReliableAccuracy) return;
+
+    let closestReached: PlannedVisit | null = null;
+    let closestDist = Infinity;
+    for (const v of pendingVisitsRef.current) {
+      if (!v || v.lat === 0 || v.lng === 0) continue;
+      if (processedVisits.has(v.id)) continue;
+      const d = getDistance(userLocation[0], userLocation[1], v.lat, v.lng);
+      if (d <= 20 && d < closestDist) {
+        closestDist = d;
+        closestReached = v;
+      }
+    }
+
+    if (closestReached && (!reachedVisit || reachedVisit.id !== closestReached.id)) {
+      setReachedVisit(closestReached);
     }
   }, [userLocation, gpsAccuracy, activeVisit?.id, activeVisit?.lat, activeVisit?.lng, reachedVisit?.id, processedVisits]);
 
@@ -390,6 +461,7 @@ export default function PlannerView({ state, role, user, setState }: { state: Ap
       return updated;
     });
 
+    let serverSaved = false;
     try {
       const res = await apiFetch('/api/visit/status', {
         method: 'POST',
@@ -403,10 +475,26 @@ export default function PlannerView({ state, role, user, setState }: { state: Ap
       const data = await res.json().catch(() => ({}));
       if (!data.success) {
         enqueueOfflineAction('visit_status', { visitId: visit.id, status });
+        return;
       }
+      serverSaved = true;
     } catch (e: any) {
       enqueueOfflineAction('visit_status', { visitId: visit.id, status });
       if (e.message !== 'Failed to fetch') console.error(e);
+      return;
+    }
+
+    // Disparador 3: Al completar u omitir un cliente, reordenar automáticamente el resto de pendientes por vías reales
+    if (serverSaved && status !== 'PENDIENTE' && visit.routeId && visit.day) {
+      const isAttended = status === 'VISITADO' || status === 'SURTIDO';
+      const gpsLat = userLocation ? userLocation[0] : (lastLocationRef.current?.lat || 0);
+      const gpsLng = userLocation ? userLocation[1] : (lastLocationRef.current?.lng || 0);
+      // Si atendió al cliente y el GPS no estaba activo, usar las coordenadas del cliente recién atendido
+      const originLat = gpsLat !== 0 ? gpsLat : (isAttended ? visit.lat : 0);
+      const originLng = gpsLng !== 0 ? gpsLng : (isAttended ? visit.lng : 0);
+      if (originLat !== 0 && originLng !== 0) {
+        resequencePendingByRealRoads(visit.routeId, visit.day, originLat, originLng);
+      }
     }
   };
 
@@ -541,48 +629,6 @@ export default function PlannerView({ state, role, user, setState }: { state: Ap
       setState((prev) => ({ ...prev, trackingLogs: [...(prev.trackingLogs || []), log] }));
     }
     setIsNavigating(false);
-  };
-
-  const optimizeRoute = () => {
-    setState((prev: AppState) => {
-      const newVisits = [...prev.visits];
-      
-      const pendingVisits = filteredVisits.filter(v => v.status === 'PENDIENTE');
-      if (pendingVisits.length <= 1) return prev; // No need to optimize
-
-      let currentPos = userLocation ? { lat: userLocation[0], lng: userLocation[1] } : { lat: pendingVisits[0].lat, lng: pendingVisits[0].lng };
-      
-      const unvisited = [...pendingVisits];
-      const orderedPendingVisits: typeof pendingVisits = [];
-
-      while (unvisited.length > 0) {
-        let nearestIdx = 0;
-        let minDist = Infinity;
-        unvisited.forEach((v, idx) => {
-          const dLat = v.lat - currentPos.lat;
-          const dLng = v.lng - currentPos.lng;
-          const dist = dLat * dLat + dLng * dLng;
-          if (dist < minDist) {
-            minDist = dist;
-            nearestIdx = idx;
-          }
-        });
-        const nextVisit = unvisited.splice(nearestIdx, 1)[0];
-        orderedPendingVisits.push(nextVisit);
-        currentPos = { lat: nextVisit.lat, lng: nextVisit.lng };
-      }
-
-      // We want to replace the sequence of pending visits in the current filteredVisits with this new sequence in the global visits array.
-      const originalPendingIndices = pendingVisits.map(v => newVisits.findIndex(nv => nv.id === v.id));
-      
-      originalPendingIndices.forEach((originalIndex, i) => {
-        if (originalIndex !== -1) {
-          newVisits[originalIndex] = orderedPendingVisits[i];
-        }
-      });
-
-      return { ...prev, visits: newVisits };
-    });
   };
 
   const getClientData = (clientId: number): ClientData | undefined => {
