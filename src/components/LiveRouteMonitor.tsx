@@ -461,7 +461,7 @@ export default function LiveRouteMonitor({ state, setState }: LiveRouteMonitorPr
                   className="bg-white border border-slate-300 rounded-lg px-2.5 py-1 font-bold text-slate-700 text-xs"
                 >
                   <option value="ALL">Todas las Rutas</option>
-                  {(state.routes || []).map((r) => (
+                  {authorizedRoutes.map((r) => (
                     <option key={r.id} value={r.id}>
                       {r.name}
                     </option>

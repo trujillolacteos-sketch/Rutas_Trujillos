@@ -16,6 +16,8 @@ import cron from 'node-cron';
 
 const STORE_FILE = 'data_store.json';
 let _cachedState: AppState | null = null;
+let _isStartupInitialized = false;
+let _weeklySyncPromise: Promise<any> | null = null;
 
 import { AppState } from './src/types.ts';
 import { adminDb } from './src/lib/firebase-admin.ts';
@@ -478,18 +480,32 @@ async function initPersistentDatabase() {
       }
 
       // Restaurar estatus Activa/Deshabilitada (isAuthorized, isDelivery) desde Google Sheets
-      if (hasStatuses && Array.isArray(currentState.routes)) {
-        currentState.routes = currentState.routes.map((r: any) => {
-          const st = sheetAssignments.routeStatuses[String(r.id)] || sheetAssignments.routeStatuses[r.name];
-          if (st) {
-            return {
-              ...r,
-              isAuthorized: st.isAuthorized,
-              isDelivery: st.isDelivery
-            };
-          }
-          return r;
-        });
+      if (hasStatuses) {
+        const existingList = Array.isArray(currentState.routes) ? currentState.routes : [];
+        if (existingList.length === 0 && Array.isArray(sheetAssignments.routeList) && sheetAssignments.routeList.length > 0) {
+          currentState.routes = sheetAssignments.routeList.map((sr: any) => ({
+            id: sr.id,
+            name: sr.name,
+            isAuthorized: Boolean(sr.isAuthorized),
+            isDelivery: Boolean(sr.isDelivery)
+          }));
+        } else {
+          currentState.routes = existingList.map((r: any) => {
+            const nameLower = String(r.name || '').trim().toLowerCase();
+            const st =
+              sheetAssignments.routeStatuses[String(r.id)] ||
+              sheetAssignments.routeStatuses[r.name] ||
+              sheetAssignments.routeStatuses[nameLower];
+            if (st) {
+              return {
+                ...r,
+                isAuthorized: Boolean(st.isAuthorized),
+                isDelivery: Boolean(st.isDelivery)
+              };
+            }
+            return r;
+          });
+        }
       }
 
       saveState(currentState);
@@ -511,7 +527,7 @@ async function initPersistentDatabase() {
         } catch (nomErr: any) {}
       }
 
-      console.log(`[routeAssignments] ✅ Restauradas asignaciones (${Object.keys(sheetAssignments.routeEmployees || {}).length}) y estatus de rutas (${Object.keys(sheetAssignments.routeStatuses || {}).length}) desde Google Sheets.`);
+      console.log(`[routeAssignments] ✅ Restauradas asignaciones (${Object.keys(sheetAssignments.routeEmployees || {}).length}) y estatus de rutas (${sheetAssignments.routeList?.length || Object.keys(sheetAssignments.routeStatuses || {}).length}) desde Google Sheets.`);
     }
   } catch (aErr: any) {
     console.warn("Google Sheets Asignación de Rutas notice (continuing with local state):", aErr.message);
@@ -522,6 +538,15 @@ async function initPersistentDatabase() {
     await initPipelineOnStartup();
   } catch (pErr: any) {
     console.warn("Google Sheets Trazabilidad Producción notice:", pErr.message);
+  }
+
+  // Solo hasta terminar la restauración completa desde Google Sheets habilitamos el chequeo semanal
+  // (evita que un arranque en domingo/lunes recalcule rutas antes de leer Asignacion_Rutas y Predisposicion_Zonas)
+  _isStartupInitialized = true;
+  try {
+    checkWeeklyReset(loadState());
+  } catch (wkErr: any) {
+    console.warn("[Reinicio Semanal] Aviso al verificar inicio de semana tras arranque:", wkErr?.message);
   }
 }
 
@@ -585,8 +610,8 @@ function buildAllRoutesSheetPayload(curState: any, extraAssignments: any[] = [])
         routeName: nameStr,
         empleadoNombre: a.empleadoNombre !== undefined ? String(a.empleadoNombre).trim() : '',
         salarioBase: (a.salarioBase !== undefined && Number(a.salarioBase) > 0) ? Number(a.salarioBase) : 2200,
-        isAuthorized: a.isAuthorized !== false,
-        isDelivery: a.isDelivery !== false
+        isAuthorized: a.isAuthorized === true,
+        isDelivery: a.isDelivery === true
       });
     }
   }
@@ -594,80 +619,174 @@ function buildAllRoutesSheetPayload(curState: any, extraAssignments: any[] = [])
   return Array.from(byKey.values());
 }
 
-export async function triggerWeeklyAutomatedSync() {
-  try {
-    const existingState = loadState();
-    console.log("Iniciando cálculo automático semanal de rutas y sincronización con Odoo...");
-    try {
-      await syncCommissions();
-    } catch (commErr) {
-      console.warn("Non-fatal error in syncCommissions:", commErr);
-    }
-    const plan = await generateMasterPlan(
-      existingState.routes || [],
-      existingState.clientOverrides || {},
-      existingState.disabledZones || [],
-      existingState.visits || [],
-      existingState.zoneOverrides || {}
-    );
-    // Persistir permanentemente los días fidelizados de la etiqueta de Odoo en clientOverrides
-    plan.clients.forEach((cl: any) => {
-      if (cl.permanentDays && cl.permanentDays.length > 0) {
-        if (!existingState.clientOverrides) existingState.clientOverrides = {};
-        existingState.clientOverrides[cl.id] = {
-          ...(existingState.clientOverrides[cl.id] || {}),
-          permanentDays: cl.permanentDays,
-          permanentDay: cl.permanentDay || cl.permanentDays[0],
-          assignedDays: cl.permanentDays,
-          assignedDay: cl.permanentDay || cl.permanentDays[0],
-          visitFrequency: cl.visitFrequency || cl.permanentDays.length
-        };
-      }
-    });
+function getMexicoCurrentWeekStartStr(): string {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Mexico_City',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).formatToParts(new Date());
+  const y = Number(parts.find(p => p.type === 'year')?.value || new Date().getFullYear());
+  const m = Number(parts.find(p => p.type === 'month')?.value || (new Date().getMonth() + 1));
+  const d = Number(parts.find(p => p.type === 'day')?.value || new Date().getDate());
+  const mxDate = new Date(Date.UTC(y, m - 1, d));
+  const dow = mxDate.getUTCDay(); // 0=Dom, 1=Lun, ..., 6=Sab
+  const diffToMonday = dow === 0 ? 6 : dow - 1;
+  mxDate.setUTCDate(mxDate.getUTCDate() - diffToMonday);
+  return mxDate.toISOString().split('T')[0];
+}
 
-    const state = {
-      clients: plan.clients,
-      visits: plan.visits,
-      routes: plan.routes,
-      syncLogs: plan.logs,
-      routeGeometries: plan.routeGeometries || {},
-      routeMetrics: plan.routeMetrics || {},
-      disabledZones: existingState.disabledZones || [],
-      clientOverrides: existingState.clientOverrides || {},
-      zoneOverrides: existingState.zoneOverrides || {},
-      settings: existingState.settings || { closeTime: "18:00" },
-      users: existingState.users || [],
-      trackingLogs: existingState.trackingLogs || [],
-      lastWeekReset: existingState.lastWeekReset,
-      lastSync: new Date().toISOString(),
-      stateVersion: Date.now()
-    };
-    saveState(state);
-    console.log("Cálculo automático semanal completado con éxito.");
-
-    // Respaldo asíncrono permanente de planes y rutas semanales en Google Sheets
-    syncRoutePlanToGoogleSheet(state).catch(e => {
-      console.error("[routePlansSheetService] Error asíncrono volcando plan a Google Sheets:", e.message);
-    });
-
-    return state;
-  } catch (error: any) {
-    console.error("Error en triggerWeeklyAutomatedSync:", error);
-    throw error;
+export async function triggerWeeklyAutomatedSync(options: { preserveExplicitRoutes?: boolean } = {}) {
+  if (_weeklySyncPromise) {
+    console.log('[triggerWeeklyAutomatedSync] Ya existe un cálculo en curso; reutilizando ejecución activa para evitar condiciones de carrera.');
+    return _weeklySyncPromise;
   }
+
+  const runSync = async () => {
+    try {
+      const existingState = loadState();
+      console.log("Iniciando cálculo automático semanal de rutas y sincronización con Odoo...");
+
+      // 1. Fuente de verdad de rutas activas/deshabilitadas (Google Sheets Asignacion_Rutas)
+      // Evita que un reinicio, respaldo antiguo o cron de domingo reactive rutas deshabilitadas en Ajustes.
+      let authoritativeRouteStatuses: Record<string, { isAuthorized: boolean; isDelivery: boolean }> | null = null;
+      let routesForPlan = Array.isArray(existingState.routes) ? [...existingState.routes] : [];
+
+      if (options.preserveExplicitRoutes) {
+        authoritativeRouteStatuses = {};
+        for (const r of routesForPlan) {
+          const st = { isAuthorized: r.isAuthorized !== false, isDelivery: r.isDelivery !== false };
+          authoritativeRouteStatuses[String(r.id)] = st;
+          if (r.name) {
+            authoritativeRouteStatuses[r.name] = st;
+            authoritativeRouteStatuses[String(r.name).trim().toLowerCase()] = st;
+          }
+        }
+      } else {
+        try {
+          const sheetAssignments = await loadRouteAssignmentsFromGoogleSheet();
+          if (sheetAssignments && Object.keys(sheetAssignments.routeStatuses || {}).length > 0) {
+            authoritativeRouteStatuses = sheetAssignments.routeStatuses;
+            if (routesForPlan.length === 0 && Array.isArray(sheetAssignments.routeList) && sheetAssignments.routeList.length > 0) {
+              routesForPlan = sheetAssignments.routeList.map((sr: any) => ({
+                id: sr.id,
+                name: sr.name,
+                isAuthorized: Boolean(sr.isAuthorized),
+                isDelivery: Boolean(sr.isDelivery)
+              }));
+            } else {
+              routesForPlan = routesForPlan.map((r: any) => {
+                const nameLower = String(r.name || '').trim().toLowerCase();
+                const st =
+                  sheetAssignments.routeStatuses[String(r.id)] ||
+                  sheetAssignments.routeStatuses[r.name] ||
+                  sheetAssignments.routeStatuses[nameLower];
+                return st
+                  ? { ...r, isAuthorized: Boolean(st.isAuthorized), isDelivery: Boolean(st.isDelivery) }
+                  : r;
+              });
+            }
+            console.log(
+              '[triggerWeeklyAutomatedSync] Estatus autoritativo de rutas verificado desde Google Sheets:',
+              routesForPlan.map((r: any) => `${r.name}(auth=${r.isAuthorized},deliv=${r.isDelivery})`).join(', ')
+            );
+          }
+        } catch (sheetRouteErr: any) {
+          console.warn('[triggerWeeklyAutomatedSync] Aviso leyendo Asignacion_Rutas desde Sheets (usando estado local):', sheetRouteErr?.message);
+        }
+
+        // También verificar predisposiciones de zonas desde Google Sheets
+        try {
+          const sheetZones = await loadZonesFromGoogleSheet();
+          if (sheetZones) {
+            if (sheetZones.zoneOverrides && Object.keys(sheetZones.zoneOverrides).length > 0) {
+              existingState.zoneOverrides = { ...(existingState.zoneOverrides || {}), ...sheetZones.zoneOverrides };
+            }
+            if (Array.isArray(sheetZones.disabledZones) && sheetZones.disabledZones.length > 0) {
+              existingState.disabledZones = Array.from(new Set([...(existingState.disabledZones || []), ...sheetZones.disabledZones]));
+            }
+          }
+        } catch (sheetZoneErr: any) {
+          console.warn('[triggerWeeklyAutomatedSync] Aviso leyendo Predisposicion_Zonas desde Sheets:', sheetZoneErr?.message);
+        }
+      }
+
+      try {
+        await syncCommissions();
+      } catch (commErr) {
+        console.warn("Non-fatal error in syncCommissions:", commErr);
+      }
+
+      const plan = await generateMasterPlan(
+        routesForPlan,
+        existingState.clientOverrides || {},
+        existingState.disabledZones || [],
+        existingState.visits || [],
+        existingState.zoneOverrides || {},
+        authoritativeRouteStatuses
+      );
+
+      // Persistir permanentemente los días fidelizados de la etiqueta de Odoo en clientOverrides
+      plan.clients.forEach((cl: any) => {
+        if (cl.permanentDays && cl.permanentDays.length > 0) {
+          if (!existingState.clientOverrides) existingState.clientOverrides = {};
+          existingState.clientOverrides[cl.id] = {
+            ...(existingState.clientOverrides[cl.id] || {}),
+            permanentDays: cl.permanentDays,
+            permanentDay: cl.permanentDay || cl.permanentDays[0],
+            assignedDays: cl.permanentDays,
+            assignedDay: cl.permanentDay || cl.permanentDays[0],
+            visitFrequency: cl.visitFrequency || cl.permanentDays.length
+          };
+        }
+      });
+
+      const state = {
+        clients: plan.clients,
+        visits: plan.visits,
+        routes: plan.routes,
+        syncLogs: plan.logs,
+        routeGeometries: plan.routeGeometries || {},
+        routeMetrics: plan.routeMetrics || {},
+        disabledZones: existingState.disabledZones || [],
+        clientOverrides: existingState.clientOverrides || {},
+        zoneOverrides: existingState.zoneOverrides || {},
+        settings: existingState.settings || { closeTime: "18:00" },
+        users: existingState.users || [],
+        trackingLogs: existingState.trackingLogs || [],
+        lastWeekReset: existingState.lastWeekReset || getMexicoCurrentWeekStartStr(),
+        lastSync: new Date().toISOString(),
+        stateVersion: Date.now()
+      };
+      saveState(state);
+      console.log("Cálculo automático semanal completado con éxito.");
+
+      // Respaldo asíncrono permanente de planes y rutas semanales en Google Sheets
+      syncRoutePlanToGoogleSheet(state).catch(e => {
+        console.error("[routePlansSheetService] Error asíncrono volcando plan a Google Sheets:", e.message);
+      });
+
+      return state;
+    } catch (error: any) {
+      console.error("Error en triggerWeeklyAutomatedSync:", error);
+      throw error;
+    } finally {
+      _weeklySyncPromise = null;
+    }
+  };
+
+  _weeklySyncPromise = runSync();
+  return _weeklySyncPromise;
 }
 
 function checkWeeklyReset(state: any) {
-  const now = new Date();
-  const day = now.getDay();
-  // Monday as start of week:
-  const diff = now.getDate() - (day === 0 ? 6 : day - 1);
-  const currentWeekStart = new Date(now.getFullYear(), now.getMonth(), diff);
-  currentWeekStart.setHours(0, 0, 0, 0);
-  const currentWeekStartStr = currentWeekStart.toISOString().split('T')[0];
+  // No disparar reinicio semanal antes de restaurar Asignacion_Rutas y Predisposicion_Zonas desde Google Sheets
+  if (!_isStartupInitialized) return;
+
+  const currentWeekStartStr = getMexicoCurrentWeekStartStr();
 
   if (state.lastWeekReset !== currentWeekStartStr) {
-    console.log(`[Reinicio Semanal] Semana anterior: ${state.lastWeekReset}, Nueva semana: ${currentWeekStartStr}. Reiniciando visitas a PENDIENTE.`);
+    console.log(`[Reinicio Semanal] Semana anterior: ${state.lastWeekReset}, Nueva semana (MX): ${currentWeekStartStr}. Reiniciando visitas a PENDIENTE.`);
     if (state.visits && state.visits.length > 0) {
       state.visits.forEach((v: any) => {
         v.status = 'PENDIENTE';
@@ -677,10 +796,12 @@ function checkWeeklyReset(state: any) {
     state.lastWeekReset = currentWeekStartStr;
     saveState(state);
 
-    // Trigger automated route plan recalculation in background
-    setTimeout(() => {
-      triggerWeeklyAutomatedSync().catch(e => console.error("Error en sincronización automática de inicio de semana:", e));
-    }, 2000);
+    // Trigger automated route plan recalculation in background (respeta Asignacion_Rutas desde Google Sheets)
+    if (!_weeklySyncPromise) {
+      setTimeout(() => {
+        triggerWeeklyAutomatedSync().catch(e => console.error("Error en sincronización automática de inicio de semana:", e));
+      }, 2000);
+    }
   }
 }
 
@@ -801,19 +922,19 @@ async function startServer() {
   startOdooSync();
   startDriveBackupCron(loadState, loadLocalPayrolls);
 
-  // Automated Cron for Sunday and Monday 3:00 AM
+  // Automated Cron for Sunday and Monday 3:00 AM (Hora México)
   cron.schedule('0 3 * * 0,1', async () => {
-    console.log('[Cron] Ejecutando sincronización y cálculo de rutas de inicio de semana...');
+    console.log('[Cron] Ejecutando sincronización y cálculo de rutas de inicio de semana (America/Mexico_City)...');
     try {
       await triggerWeeklyAutomatedSync();
     } catch (e) {
       console.error('[Cron] Error en sincronización semanal programada:', e);
     }
-  });
+  }, { timezone: 'America/Mexico_City' });
 
-  // Automated Daily Cron at 3:30 AM (Madrugada): Sincronización del catálogo de productos de Odoo a Google Sheets
+  // Automated Daily Cron at 3:30 AM (Madrugada hora México): Sincronización del catálogo de productos de Odoo a Google Sheets
   cron.schedule('30 3 * * *', async () => {
-    console.log('[Cron Diario 03:30 AM] Sincronizando catálogo de productos lácteos desde Odoo hacia Google Sheets...');
+    console.log('[Cron Diario 03:30 AM MX] Sincronizando catálogo de productos lácteos desde Odoo hacia Google Sheets...');
     try {
       const res = await syncProductsToGoogleSheet();
       invalidateForecastCache();
@@ -821,28 +942,33 @@ async function startServer() {
     } catch (err: any) {
       console.error('[Cron Diario] Error en sincronización diaria de productos:', err.message);
     }
-  });
+  }, { timezone: 'America/Mexico_City' });
 
-  // Automated Daily Cron at 3:40 AM (Madrugada): Sincronización del catálogo de clientes de Odoo a Google Sheets
+  // Automated Daily Cron at 3:40 AM (Madrugada hora México): Sincronización del catálogo de clientes de Odoo a Google Sheets
   cron.schedule('40 3 * * *', async () => {
-    console.log('[Cron Diario 03:40 AM] Sincronizando catálogo de clientes desde Odoo hacia Google Sheets...');
+    console.log('[Cron Diario 03:40 AM MX] Sincronizando catálogo de clientes desde Odoo hacia Google Sheets...');
     try {
       const res = await syncClientsToGoogleSheet();
       console.log(`[Cron Diario] Catálogo de clientes sincronizado con éxito: ${res.count} clientes en pestaña Catalogo_Clientes.`);
     } catch (err: any) {
       console.error('[Cron Diario] Error en sincronización diaria de clientes:', err.message);
     }
-  });
+  }, { timezone: 'America/Mexico_City' });
 
   const PORT = parseInt(String(process.env.PORT || 3000), 10);
 
   // Sync / Calculate Routes
   app.post('/api/sync', async (req, res) => {
     try {
-      if (req.body?.zoneOverrides || req.body?.clientOverrides || req.body?.disabledZones || req.body?.routes) {
+      const isExplicitRouteUpdate = req.body?.updateRoutes === true && Array.isArray(req.body?.routes);
+      if (req.body?.zoneOverrides || req.body?.clientOverrides || req.body?.disabledZones || isExplicitRouteUpdate) {
         const existing = loadState();
-        if (req.body?.routes && Array.isArray(req.body.routes)) {
-          existing.routes = req.body.routes;
+        if (isExplicitRouteUpdate) {
+          existing.routes = req.body.routes.map((r: any) => ({
+            ...r,
+            isAuthorized: Boolean(r.isAuthorized),
+            isDelivery: Boolean(r.isDelivery)
+          }));
         }
         if (req.body?.zoneOverrides) {
           existing.zoneOverrides = { ...(existing.zoneOverrides || {}), ...req.body.zoneOverrides };
@@ -854,14 +980,14 @@ async function startServer() {
           existing.disabledZones = req.body.disabledZones;
         }
         saveState(existing);
-        if (req.body?.routes && Array.isArray(req.body.routes)) {
-          saveRouteAssignmentsToGoogleSheet(
+        if (isExplicitRouteUpdate) {
+          await saveRouteAssignmentsToGoogleSheet(
             buildAllRoutesSheetPayload(existing),
             'Ajustes (Recálculo Rutas)'
           ).catch(err => console.error('[sync] Error respaldando estatus de rutas en Google Sheets:', err));
         }
       }
-      const state = await triggerWeeklyAutomatedSync();
+      const state = await triggerWeeklyAutomatedSync({ preserveExplicitRoutes: isExplicitRouteUpdate });
       res.json({ success: true, state });
     } catch (error: any) {
       console.error(error);
@@ -1163,8 +1289,8 @@ async function startServer() {
       if (isDelivery !== undefined) route.isDelivery = Boolean(isDelivery);
       if (isAuthorized !== undefined) route.isAuthorized = Boolean(isAuthorized);
       saveState(state);
-      // Respaldar permanentemente en Google Sheets (Sin SQL) para que no se reactive al reiniciar
-      saveRouteAssignmentsToGoogleSheet(
+      // Respaldar permanentemente en Google Sheets de forma secuencial antes de responder
+      await saveRouteAssignmentsToGoogleSheet(
         buildAllRoutesSheetPayload(state),
         'Ajustes (Estado Ruta)'
       ).catch(err => console.error('[routes/:id] Error respaldando estatus de ruta en Google Sheets:', err));

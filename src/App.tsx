@@ -151,9 +151,13 @@ function App() {
             if (prev.stateVersion && delta.stateVersion && delta.stateVersion < prev.stateVersion) {
               return prev;
             }
+            // En full sync reemplazar completamente visits para eliminar visitas obsoletas de rutas deshabilitadas
+            const fullVisits = Array.isArray(delta.visits)
+              ? delta.visits.map((dv: any) => (pendingMap[dv.id] ? { ...dv, status: pendingMap[dv.id] } : dv))
+              : newVisits;
             newState = {
               ...prev,
-              visits: newVisits,
+              visits: fullVisits,
               trackingLogs: newLogs,
               users: delta.users || prev.users,
               settings: delta.settings || prev.settings,

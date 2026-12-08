@@ -142,6 +142,16 @@ export interface RouteAssignmentItem {
   isAuthorized?: boolean;
 }
 
+export interface SheetRouteStatus {
+  id: number | string;
+  name: string;
+  isAuthorized: boolean;
+  isDelivery: boolean;
+}
+
+// Cola secuencial de escritura para evitar condiciones de carrera al pulsar botones rápido en Ajustes
+let _saveRouteAssignmentsQueue: Promise<any> = Promise.resolve();
+
 /**
  * Guarda las asignaciones fijas de choferes a rutas en la pestaña 'Asignacion_Rutas' de Google Sheets.
  */
@@ -149,85 +159,91 @@ export async function saveRouteAssignmentsToGoogleSheet(
   assignments: RouteAssignmentItem[],
   modifiedBy: string = 'Gerencia / Admin'
 ): Promise<{ success: boolean; count: number; error?: string }> {
-  try {
-    const token = await getGoogleAccessToken();
-    if (!token) {
-      return { success: false, count: 0, error: 'Token de Google Sheets no disponible' };
-    }
+  const run = async (): Promise<{ success: boolean; count: number; error?: string }> => {
+    try {
+      const token = await getGoogleAccessToken();
+      if (!token) {
+        return { success: false, count: 0, error: 'Token de Google Sheets no disponible' };
+      }
 
-    await ensureSheetExists(token);
+      await ensureSheetExists(token);
 
-    const nowStr = new Date().toLocaleString('es-MX', { timeZone: 'America/Mexico_City' });
+      const nowStr = new Date().toLocaleString('es-MX', { timeZone: 'America/Mexico_City' });
 
-    const rows = assignments.map(a => {
-      const isAuth = a.isAuthorized !== false;
-      const isDeliv = a.isDelivery !== false;
-      const estatus = (isAuth && isDeliv) ? 'Activa' : 'Deshabilitada';
-      return [
-        String(a.routeId),
-        sanitizeCell(a.routeName),
-        sanitizeCell(a.empleadoNombre || '-- Sin chofer asignado --'),
-        a.salarioBase !== undefined ? Number(a.salarioBase) : 2200,
-        estatus,
-        nowStr,
-        sanitizeCell(modifiedBy),
-        isAuth ? 'Sí' : 'No',
-        isDeliv ? 'Sí' : 'No'
-      ];
-    });
+      const rows = assignments.map(a => {
+        const isAuth = a.isAuthorized !== false;
+        const isDeliv = a.isDelivery !== false;
+        const estatus = (isAuth && isDeliv) ? 'Activa' : 'Deshabilitada';
+        return [
+          String(a.routeId),
+          sanitizeCell(a.routeName),
+          sanitizeCell(a.empleadoNombre || '-- Sin chofer asignado --'),
+          a.salarioBase !== undefined ? Number(a.salarioBase) : 2200,
+          estatus,
+          nowStr,
+          sanitizeCell(modifiedBy),
+          isAuth ? 'Sí' : 'No',
+          isDeliv ? 'Sí' : 'No'
+        ];
+      });
 
-    // 1. Limpiar datos previos
-    await fetch(
-      `https://sheets.googleapis.com/v4/spreadsheets/${SPREADSHEET_ID}/values/'${SHEET_NAME}'!A2:I50:clear`,
-      {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json'
+      // 1. Limpiar datos previos
+      await fetch(
+        `https://sheets.googleapis.com/v4/spreadsheets/${SPREADSHEET_ID}/values/'${SHEET_NAME}'!A2:I50:clear`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json'
+          }
         }
-      }
-    ).catch(() => {});
+      ).catch(() => {});
 
-    // 2. Reescribir encabezados
-    await fetch(
-      `https://sheets.googleapis.com/v4/spreadsheets/${SPREADSHEET_ID}/values/'${SHEET_NAME}'!A1:I1?valueInputOption=USER_ENTERED`,
-      {
-        method: 'PUT',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({ values: [ASSIGNMENT_HEADERS] })
-      }
-    );
-
-    // 3. Escribir filas
-    if (rows.length > 0) {
-      const writeRes = await fetch(
-        `https://sheets.googleapis.com/v4/spreadsheets/${SPREADSHEET_ID}/values/'${SHEET_NAME}'!A2:I${rows.length + 1}?valueInputOption=USER_ENTERED`,
+      // 2. Reescribir encabezados
+      await fetch(
+        `https://sheets.googleapis.com/v4/spreadsheets/${SPREADSHEET_ID}/values/'${SHEET_NAME}'!A1:I1?valueInputOption=USER_ENTERED`,
         {
           method: 'PUT',
           headers: {
             Authorization: `Bearer ${token}`,
             'Content-Type': 'application/json'
           },
-          body: JSON.stringify({ values: rows })
+          body: JSON.stringify({ values: [ASSIGNMENT_HEADERS] })
         }
       );
 
-      if (!writeRes.ok) {
-        const err = await writeRes.text();
-        console.error('[routeAssignments] Error escribiendo en Google Sheets:', err);
-        return { success: false, count: 0, error: err };
-      }
-    }
+      // 3. Escribir filas
+      if (rows.length > 0) {
+        const writeRes = await fetch(
+          `https://sheets.googleapis.com/v4/spreadsheets/${SPREADSHEET_ID}/values/'${SHEET_NAME}'!A2:I${rows.length + 1}?valueInputOption=USER_ENTERED`,
+          {
+            method: 'PUT',
+            headers: {
+              Authorization: `Bearer ${token}`,
+              'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({ values: rows })
+          }
+        );
 
-    console.log(`[routeAssignments] ✅ ${rows.length} asignaciones y estatus de rutas fijados y respaldados en Google Sheets.`);
-    return { success: true, count: rows.length };
-  } catch (err: any) {
-    console.error('[routeAssignments] Error en saveRouteAssignmentsToGoogleSheet:', err.message);
-    return { success: false, count: 0, error: err.message };
-  }
+        if (!writeRes.ok) {
+          const err = await writeRes.text();
+          console.error('[routeAssignments] Error escribiendo en Google Sheets:', err);
+          return { success: false, count: 0, error: err };
+        }
+      }
+
+      console.log(`[routeAssignments] ✅ ${rows.length} asignaciones y estatus de rutas fijados y respaldados en Google Sheets.`);
+      return { success: true, count: rows.length };
+    } catch (err: any) {
+      console.error('[routeAssignments] Error en saveRouteAssignmentsToGoogleSheet:', err.message);
+      return { success: false, count: 0, error: err.message };
+    }
+  };
+
+  const next = _saveRouteAssignmentsQueue.then(run, run);
+  _saveRouteAssignmentsQueue = next.catch(() => {});
+  return next;
 }
 
 /**
@@ -237,6 +253,7 @@ export async function loadRouteAssignmentsFromGoogleSheet(): Promise<{
   routeEmployees: Record<string, string>;
   baseSalaries: Record<string, number>;
   routeStatuses: Record<string, { isAuthorized: boolean; isDelivery: boolean }>;
+  routeList: SheetRouteStatus[];
 } | null> {
   try {
     const token = await getGoogleAccessToken();
@@ -255,6 +272,7 @@ export async function loadRouteAssignmentsFromGoogleSheet(): Promise<{
     const routeEmployees: Record<string, string> = {};
     const baseSalaries: Record<string, number> = {};
     const routeStatuses: Record<string, { isAuthorized: boolean; isDelivery: boolean }> = {};
+    const routeList: SheetRouteStatus[] = [];
 
     const parseYesNo = (val: string): boolean | null => {
       const s = (val || '').trim().toLowerCase();
@@ -304,13 +322,23 @@ export async function loadRouteAssignmentsFromGoogleSheet(): Promise<{
             isDelivery: delivParsed !== null ? delivParsed : fallbackActive
           };
           routeStatuses[routeId] = statusObj;
-          if (routeName) routeStatuses[routeName] = statusObj;
+          if (routeName) {
+            routeStatuses[routeName] = statusObj;
+            routeStatuses[routeName.toLowerCase()] = statusObj;
+          }
+          const numericId = Number(routeId);
+          routeList.push({
+            id: Number.isFinite(numericId) && String(numericId) === routeId ? numericId : routeId,
+            name: routeName || `Ruta ${routeId}`,
+            isAuthorized: statusObj.isAuthorized,
+            isDelivery: statusObj.isDelivery
+          });
         }
       }
     }
 
-    console.log(`[routeAssignments] Se recuperaron ${Object.keys(routeEmployees).length} asignaciones y ${Object.keys(routeStatuses).length} estatus de rutas desde Google Sheets.`);
-    return { routeEmployees, baseSalaries, routeStatuses };
+    console.log(`[routeAssignments] Se recuperaron ${Object.keys(routeEmployees).length} asignaciones y ${routeList.length} estatus de rutas desde Google Sheets.`);
+    return { routeEmployees, baseSalaries, routeStatuses, routeList };
   } catch (err: any) {
     console.error('[routeAssignments] Error leyendo Asignacion_Rutas de Google Sheets:', err.message);
     return null;

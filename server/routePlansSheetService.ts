@@ -186,9 +186,15 @@ export async function syncRoutePlanToGoogleSheet(state: any): Promise<{ success:
     const clientMap = new Map<number, any>();
     clients.forEach((c: any) => clientMap.set(c.id, c));
 
-    // Mapa rápido de rutas por id
+    // Mapa rápido de rutas por id y conjunto de rutas deshabilitadas
     const routeMap = new Map<number, string>();
-    routes.forEach((r: any) => routeMap.set(r.id, r.name));
+    const disabledRouteIds = new Set<number>();
+    routes.forEach((r: any) => {
+      routeMap.set(Number(r.id), r.name);
+      if (r.isAuthorized === false || r.isDelivery === false) {
+        disabledRouteIds.add(Number(r.id));
+      }
+    });
 
     // Días ordenados de la semana
     const DAY_ORDER: Record<string, number> = {
@@ -201,11 +207,12 @@ export async function syncRoutePlanToGoogleSheet(state: any): Promise<{ success:
       'Domingo': 7
     };
 
-    // Agrupar visitas por Día y Ruta para calcular la secuencia (1, 2, 3...)
+    // Agrupar visitas por Día y Ruta para calcular la secuencia (1, 2, 3...) excluyendo rutas deshabilitadas
     const visitsByDayAndRoute = new Map<string, any[]>();
     visits.forEach((v: any) => {
+      const rId = Number(v.routeId || 0);
+      if (disabledRouteIds.has(rId)) return;
       const day = v.day || 'Lunes';
-      const rId = v.routeId || 0;
       const key = `${day}_${rId}`;
       if (!visitsByDayAndRoute.has(key)) {
         visitsByDayAndRoute.set(key, []);

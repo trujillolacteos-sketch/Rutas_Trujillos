@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { AppState } from '../types';
 import {
   Clock,
@@ -76,9 +76,26 @@ function normalizeClientLookup(name: string): string {
 }
 
 export default function ReportsView({ state }: { state: AppState }) {
+  const selectableRoutes = useMemo(() => {
+    const loggedRouteIds = new Set((state.trackingLogs || []).map((l) => Number(l.routeId)));
+    const all = state.routes || [];
+    const active = all.filter((r) => r.isAuthorized !== false && r.isDelivery !== false);
+    const inactiveWithLogs = all.filter(
+      (r) => (r.isAuthorized === false || r.isDelivery === false) && loggedRouteIds.has(Number(r.id))
+    );
+    return [...active, ...inactiveWithLogs];
+  }, [state.routes, state.trackingLogs]);
+
   const [selectedRoute, setSelectedRoute] = useState<number | null>(
-    state.routes.length > 0 ? state.routes[0].id : null
+    selectableRoutes.length > 0 ? selectableRoutes[0].id : null
   );
+
+  useEffect(() => {
+    if (selectableRoutes.length === 0) return;
+    if (selectedRoute === null || !selectableRoutes.some((r) => r.id === selectedRoute)) {
+      setSelectedRoute(selectableRoutes[0].id);
+    }
+  }, [selectableRoutes, selectedRoute]);
   const [selectedPeriod, setSelectedPeriod] = useState<string>('Toda la semana');
   const [selectedWeek, setSelectedWeek] = useState<string>('Semana ' + getWeekNumber(new Date()));
   const [activeTab, setActiveTab] = useState<'map' | 'bitacora' | 'omisiones'>('map');
@@ -354,9 +371,9 @@ export default function ReportsView({ state }: { state: AppState }) {
             value={selectedRoute || ''}
             onChange={(e) => setSelectedRoute(Number(e.target.value))}
           >
-            {state.routes.map((r) => (
+            {selectableRoutes.map((r) => (
               <option key={r.id} value={r.id}>
-                {r.name}
+                {r.name}{r.isAuthorized === false || r.isDelivery === false ? ' (Deshabilitada)' : ''}
               </option>
             ))}
           </select>

@@ -33,19 +33,31 @@ export default function DashboardView({
     return (state.routes || []).find(r => r.name.toLowerCase() === user.username.toLowerCase());
   }, [isOperator, user, state.routes]);
 
-  const effectiveVisits = React.useMemo(() => {
-    if (isOperator && operatorRoute) {
-      return (state.visits || []).filter(v => v.routeId === operatorRoute.id);
-    }
-    return state.visits || [];
-  }, [isOperator, operatorRoute, state.visits]);
+  const activeDeliveryRoutes = React.useMemo(() => {
+    return (state.routes || []).filter(r => r.isAuthorized !== false && r.isDelivery !== false);
+  }, [state.routes]);
 
   const effectiveRoutes = React.useMemo(() => {
     if (isOperator && operatorRoute) {
-      return (state.routes || []).filter(r => r.id === operatorRoute.id);
+      return activeDeliveryRoutes.filter(r => r.id === operatorRoute.id);
     }
-    return state.routes || [];
-  }, [isOperator, operatorRoute, state.routes]);
+    return activeDeliveryRoutes;
+  }, [isOperator, operatorRoute, activeDeliveryRoutes]);
+
+  const effectiveRouteIds = React.useMemo(() => {
+    return new Set(effectiveRoutes.map(r => r.id));
+  }, [effectiveRoutes]);
+
+  const effectiveVisits = React.useMemo(() => {
+    const all = state.visits || [];
+    if (isOperator && operatorRoute) {
+      return all.filter(v => v.routeId === operatorRoute.id);
+    }
+    if (effectiveRouteIds.size > 0) {
+      return all.filter(v => effectiveRouteIds.has(v.routeId));
+    }
+    return all;
+  }, [isOperator, operatorRoute, state.visits, effectiveRouteIds]);
 
   const routeClientIds = React.useMemo(() => {
     if (isOperator && operatorRoute) {

@@ -70,7 +70,14 @@ function nearestNeighborTSP(clients, startLat, startLng) {
   return route;
 }
 
-export async function generateMasterPlan(existingRoutes = [], clientOverrides = {}, disabledZones = [], existingVisits = [], zoneOverrides = {}) {
+export async function generateMasterPlan(
+  existingRoutes: any[] = [],
+  clientOverrides: Record<string, any> = {},
+  disabledZones: string[] = [],
+  existingVisits: any[] = [],
+  zoneOverrides: Record<string, any> = {},
+  authoritativeRouteStatuses: Record<string, { isAuthorized: boolean; isDelivery: boolean }> | null = null
+) {
   const logs = [];
   const addLog = (type, message) => {
     logs.push({
@@ -87,15 +94,41 @@ export async function generateMasterPlan(existingRoutes = [], clientOverrides = 
     fetchRecentSales()
   ]);
   addLog("success", `Datos descargados: ${rawClients.length} clientes, ${rawRoutes.length} rutas, ${rawSales.length} ventas recientes.`);
+  const hasAuthStatuses = !!(authoritativeRouteStatuses && Object.keys(authoritativeRouteStatuses).length > 0);
+  const hasKnownConfig = existingRoutes.length > 0 || hasAuthStatuses;
   const routes = rawRoutes.map((r) => {
-    const existing = existingRoutes.find((er) => er.id === r.id);
+    const rIdStr = String(r.id);
+    const rNameLower = String(r.name || '').trim().toLowerCase();
+    const sheetSt = hasAuthStatuses
+      ? (authoritativeRouteStatuses![rIdStr] || authoritativeRouteStatuses![r.name] || authoritativeRouteStatuses![rNameLower])
+      : undefined;
+    const existing = existingRoutes.find((er) =>
+      String(er.id) === rIdStr ||
+      (er.name && r.name && String(er.name).trim().toLowerCase() === rNameLower)
+    );
+    const isDelivery = sheetSt !== undefined
+      ? Boolean(sheetSt.isDelivery)
+      : existing && existing.isDelivery !== undefined
+      ? Boolean(existing.isDelivery)
+      : !hasKnownConfig;
+    const isAuthorized = sheetSt !== undefined
+      ? Boolean(sheetSt.isAuthorized)
+      : existing && existing.isAuthorized !== undefined
+      ? Boolean(existing.isAuthorized)
+      : !hasKnownConfig;
     return {
       id: r.id,
       name: r.name,
-      isDelivery: existing ? existing.isDelivery !== void 0 ? existing.isDelivery : true : existingRoutes.length === 0 ? true : false,
-      isAuthorized: existing ? existing.isAuthorized !== void 0 ? existing.isAuthorized : true : existingRoutes.length === 0 ? true : false
+      isDelivery,
+      isAuthorized
     };
   });
+  const activeRouteNames = routes.filter((r) => r.isDelivery && r.isAuthorized).map((r) => r.name);
+  const excludedRouteNames = routes.filter((r) => !r.isDelivery || !r.isAuthorized).map((r) => r.name);
+  addLog(
+    "info",
+    `Ajustes de rutas aplicados — Activas de reparto (${activeRouteNames.length}): ${activeRouteNames.join(', ') || 'Ninguna'} | Excluidas (${excludedRouteNames.length}): ${excludedRouteNames.join(', ') || 'Ninguna'}`
+  );
   const now = /* @__PURE__ */ new Date();
   const currentDay = now.getDay();
   const daysSinceMonday = currentDay === 0 ? 6 : currentDay - 1;

@@ -122,10 +122,10 @@ async function cleanOldBackups(token: string, folderId: string) {
  * Programa el respaldo nocturno diario a las 23:59:00
  */
 export function startDriveBackupCron(loadStateFn: () => any, loadPayrollsFn: () => any[]) {
-  // Todos los días a las 23:59
+  // Todos los días a las 23:59 hora México
   cron.schedule('59 23 * * *', async () => {
     console.log('[Google Drive Backup] Iniciando respaldo programado diario...');
     await uploadEncryptedBackupToDrive(loadStateFn, loadPayrollsFn);
-  });
-  console.log('[Google Drive Backup] Cron diario programado para las 23:59 hrs.');
+  }, { timezone: 'America/Mexico_City' });
+  console.log('[Google Drive Backup] Cron diario programado para las 23:59 hrs (America/Mexico_City).');
 }

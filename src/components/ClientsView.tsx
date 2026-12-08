@@ -1059,8 +1059,9 @@ export default function ClientsView({
                     type="button"
                     onClick={() => {
                       setEditAssignmentType("temporal");
-                      if (editAssignedRouteId === "none" && state.routes.length > 0) {
-                        setEditAssignedRouteId(state.routes[0].id);
+                      const activeRoutes = (state.routes || []).filter(r => r.isAuthorized !== false && r.isDelivery !== false);
+                      if (editAssignedRouteId === "none" && activeRoutes.length > 0) {
+                        setEditAssignedRouteId(activeRoutes[0].id);
                       }
                     }}
                     className={`p-3 rounded-2xl border text-left flex flex-col justify-between transition-all ${editAssignmentType === "temporal" ? "border-sky-500 bg-sky-50/80 ring-2 ring-sky-500/20" : "border-slate-200 bg-white hover:bg-slate-50"}`}
@@ -1080,8 +1081,9 @@ export default function ClientsView({
                     type="button"
                     onClick={() => {
                       setEditAssignmentType("permanent");
-                      if (editAssignedRouteId === "none" && state.routes.length > 0) {
-                        setEditAssignedRouteId(state.routes[0].id);
+                      const activeRoutes = (state.routes || []).filter(r => r.isAuthorized !== false && r.isDelivery !== false);
+                      if (editAssignedRouteId === "none" && activeRoutes.length > 0) {
+                        setEditAssignedRouteId(activeRoutes[0].id);
                       }
                     }}
                     className={`p-3 rounded-2xl border text-left flex flex-col justify-between transition-all ${editAssignmentType === "permanent" ? "border-purple-600 bg-purple-50 ring-2 ring-purple-600/20" : "border-slate-200 bg-white hover:bg-slate-50"}`}
@@ -1114,11 +1116,13 @@ export default function ClientsView({
                       className="w-full bg-white border border-slate-300 rounded-xl px-4 py-2.5 outline-none focus:ring-2 focus:ring-blue-500 font-medium text-sm"
                     >
                       <option value="none">Seleccione una ruta...</option>
-                      {state.routes.map((r) => (
-                        <option key={r.id} value={r.id}>
-                          {r.name}
-                        </option>
-                      ))}
+                      {(state.routes || [])
+                        .filter((r) => (r.isAuthorized !== false && r.isDelivery !== false) || String(r.id) === String(editAssignedRouteId))
+                        .map((r) => (
+                          <option key={r.id} value={r.id}>
+                            {r.name}{r.isAuthorized === false || r.isDelivery === false ? ' (Deshabilitada)' : ''}
+                          </option>
+                        ))}
                     </select>
                   </div>
                 )}

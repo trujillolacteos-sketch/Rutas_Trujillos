@@ -48,7 +48,8 @@ export default function AlertsView({ state, setState }: { state: AppState, setSt
        const count = currentCounts.get(key) || 0;
        
        if (count > maxVisitsPerDay) {
-          const availableRoute = state.routes.find(r => {
+          const activeDeliveryRoutes = (state.routes || []).filter(r => r.isAuthorized !== false && r.isDelivery !== false);
+          const availableRoute = activeDeliveryRoutes.find(r => {
              const rKey = `${r.id}-${v.day}`;
              return (currentCounts.get(rKey) || 0) < maxVisitsPerDay - 10;
           });

@@ -363,11 +363,13 @@ export default function SalesReportView({ state, role, user }: { state: AppState
                 className="bg-transparent text-xs font-medium text-slate-700 outline-none cursor-pointer"
               >
                 <option value="all">Todas las Rutas</option>
-                {(state.routes || []).map(r => (
-                  <option key={r.id} value={r.id}>
-                    {r.name}
-                  </option>
-                ))}
+                {(state.routes || [])
+                  .filter(r => r.isAuthorized !== false)
+                  .map(r => (
+                    <option key={r.id} value={r.id}>
+                      {r.name}
+                    </option>
+                  ))}
               </select>
             )}
           </div>

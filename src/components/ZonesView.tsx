@@ -203,9 +203,9 @@ export default function ZonesView({ state, setState }: { state: AppState, setSta
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          routes: state.routes,
           clientOverrides: state.clientOverrides,
-          zoneOverrides: state.zoneOverrides
+          zoneOverrides: state.zoneOverrides,
+          disabledZones: Array.from(disabledZones)
         })
       });
       const data = await res.json();
@@ -397,9 +397,13 @@ export default function ZonesView({ state, setState }: { state: AppState, setSta
                                   className="text-xs bg-transparent font-semibold text-slate-800 focus:outline-none cursor-pointer"
                                 >
                                   <option value="">⚡ Auto</option>
-                                  {state.routes.map(r => (
-                                    <option key={r.id} value={r.id}>{r.name}</option>
-                                  ))}
+                                  {state.routes
+                                    .filter(r => (r.isAuthorized !== false && r.isDelivery !== false) || String(r.id) === String(assignedForDay))
+                                    .map(r => (
+                                      <option key={r.id} value={r.id}>
+                                        {r.name}{r.isAuthorized === false || r.isDelivery === false ? ' (Deshabilitada)' : ''}
+                                      </option>
+                                    ))}
                                 </select>
                               </div>
                             );
@@ -415,9 +419,13 @@ export default function ZonesView({ state, setState }: { state: AppState, setSta
                             className="text-xs bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500 max-w-[140px]"
                           >
                             <option value="">⚡ Automático</option>
-                            {state.routes.map(r => (
-                              <option key={r.id} value={r.id}>{r.name}</option>
-                            ))}
+                            {state.routes
+                              .filter(r => (r.isAuthorized !== false && r.isDelivery !== false) || String(r.id) === String(zoneConfig.assignedRouteId || ''))
+                              .map(r => (
+                                <option key={r.id} value={r.id}>
+                                  {r.name}{r.isAuthorized === false || r.isDelivery === false ? ' (Deshabilitada)' : ''}
+                                </option>
+                              ))}
                           </select>
                         </div>
                       )}

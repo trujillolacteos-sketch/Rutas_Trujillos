@@ -29,12 +29,26 @@ const getCurrentDayName = () => {
 export default function PlannerView({ state, role, user, setState }: { state: AppState, role: string, user?: { username: string, role: string }, setState: any }) {
   const [selectedDay, setSelectedDay] = useState<string>(getCurrentDayName());
   
+  const activeDeliveryRoutes = (state.routes || []).filter(
+    r => r.isAuthorized !== false && r.isDelivery !== false
+  );
+
   const allowedRoutes = role === 'operator' && user 
-    ? state.routes.filter(r => r.name === user.username)
-    : state.routes;
+    ? activeDeliveryRoutes.filter(r => r.name === user.username)
+    : activeDeliveryRoutes;
 
   const initialRouteId = allowedRoutes.length > 0 ? allowedRoutes[0].id : null;
   const [selectedRoute, setSelectedRoute] = useState<number | null>(initialRouteId);
+
+  useEffect(() => {
+    if (allowedRoutes.length === 0) {
+      if (selectedRoute !== null) setSelectedRoute(null);
+      return;
+    }
+    if (selectedRoute === null || !allowedRoutes.some(r => r.id === selectedRoute)) {
+      setSelectedRoute(allowedRoutes[0].id);
+    }
+  }, [allowedRoutes.map(r => r.id).join(','), selectedRoute]);
   const [selectedCity, setSelectedCity] = useState<string>("Todas");
   const [userLocation, setUserLocation] = useState<[number, number] | null>(null);
   const [gpsAccuracy, setGpsAccuracy] = useState<number | null>(null);

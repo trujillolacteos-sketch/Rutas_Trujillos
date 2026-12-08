@@ -162,7 +162,6 @@ export default function SettingsView({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          routes: state.routes,
           clientOverrides: state.clientOverrides,
         }),
       });
@@ -292,6 +291,7 @@ export default function SettingsView({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          updateRoutes: true,
           routes: state.routes,
           clientOverrides: state.clientOverrides,
           zoneOverrides: state.zoneOverrides,

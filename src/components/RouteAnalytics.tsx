@@ -5,9 +5,10 @@ import { TrendingUp, AlertTriangle, BatteryCharging, Zap } from 'lucide-react';
 
 export default function RouteAnalytics({ state }: { state: AppState }) {
   
-  // Analizar datos para predecir potencial
+  // Analizar datos para predecir potencial (solo rutas activas de reparto según Ajustes)
   const routeStats = useMemo(() => {
-    return state.routes.map(route => {
+    const activeRoutes = (state.routes || []).filter(r => r.isAuthorized !== false && r.isDelivery !== false);
+    return activeRoutes.map(route => {
       // Clientes asignados a esta ruta
       const routeClients = state.clients.filter(c => c.assignedRouteId === route.id);
       
