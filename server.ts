@@ -146,6 +146,10 @@ import {
   getNominaRutas,
   updateNominaRuta
 } from './server/nominaService.ts';
+import {
+  listFormatosFiles,
+  downloadFormatoFile
+} from './server/formatosDriveService.ts';
 
 const PAYROLLS_FILE = 'payrolls_store.json';
 
@@ -3344,6 +3348,74 @@ async function startServer() {
       res.json(result);
     } catch (err: any) {
       res.status(500).json({ success: false, message: err.message });
+    }
+  });
+
+
+  // ============================================================================
+  // MÓDULO DE FORMATOS (SOLO LECTURA Y DESCARGA - ACCESIBLE A TODOS EXCEPTO RUTAS)
+  // ============================================================================
+  const assertNotRouteOperator = async (req: AuthRequest, res: express.Response): Promise<boolean> => {
+    const headerRole = String(req.headers['x-user-role'] || req.query.role || '').trim().toLowerCase();
+    if (headerRole === 'operator' || headerRole === 'ruta') {
+      res.status(403).json({
+        success: false,
+        error: 'Acceso restringido: el menú de Formatos no está disponible para usuarios de ruta.'
+      });
+      return false;
+    }
+    if (req.user?.uid && !req.user.uid.startsWith('local-')) {
+      try {
+        const dbRole = String((await getUserRole(req.user.uid)) || '').trim().toLowerCase();
+        if (dbRole === 'operator' || dbRole === 'ruta') {
+          res.status(403).json({
+            success: false,
+            error: 'Acceso restringido: el menú de Formatos no está disponible para usuarios de ruta.'
+          });
+          return false;
+        }
+      } catch {}
+    }
+    return true;
+  };
+
+  app.get('/api/formatos', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      if (!(await assertNotRouteOperator(req, res))) return;
+      const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+      const result = await listFormatosFiles(forceRefresh);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ success: true, ...result });
+    } catch (err: any) {
+      console.error('[GET /api/formatos] Error:', err?.message || err);
+      res.status(err?.statusCode || 500).json({
+        success: false,
+        error: err?.message || 'No se pudo cargar la lista de formatos.'
+      });
+    }
+  });
+
+  app.get('/api/formatos/:fileId/download', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      if (!(await assertNotRouteOperator(req, res))) return;
+      const { fileId } = req.params;
+      const { buffer, contentType, filename } = await downloadFormatoFile(fileId);
+      const asciiFallback = filename.replace(/[^\x20-\x7E]/g, '_').replace(/"/g, '');
+      res.setHeader('Content-Type', contentType);
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encodeURIComponent(filename)}`
+      );
+      res.setHeader('Content-Length', String(buffer.length));
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.send(buffer);
+    } catch (err: any) {
+      console.error('[GET /api/formatos/:fileId/download] Error:', err?.message || err);
+      res.status(err?.statusCode || 500).json({
+        success: false,
+        error: err?.message || 'No se pudo descargar el formato.'
+      });
     }
   });
 

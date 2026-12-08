@@ -2,7 +2,7 @@ import React, { useEffect, useState, useRef } from 'react';
 import { apiFetch } from './lib/api';
 import { flushOfflineQueue, getOfflineQueue, getPendingVisitStatusMap } from './lib/offlineQueue';
 import { AppState, PlannedVisit, ClientData } from './types';
-import { Truck, Route, LayoutDashboard, Map, Map as MapIcon, Bell, Settings as SettingsIcon, LogOut, CheckCircle2, Navigation, AlertTriangle, RefreshCw, Users, Clock, DollarSign, BarChart3, Factory, ShoppingCart, Layers, Boxes, Activity, PackageCheck, Calculator, FileText, TrendingUp } from 'lucide-react';
+import { Truck, Route, LayoutDashboard, Map, Map as MapIcon, Bell, Settings as SettingsIcon, LogOut, CheckCircle2, Navigation, AlertTriangle, RefreshCw, Users, Clock, DollarSign, BarChart3, Factory, ShoppingCart, Layers, Boxes, Activity, PackageCheck, Calculator, FileText, TrendingUp, FolderDown } from 'lucide-react';
 import { motion } from 'motion/react';
 
 // Subcomponents
@@ -28,6 +28,7 @@ import EstadoResultadosView from './components/EstadoResultadosView';
 import RecursosHumanosView from './components/RecursosHumanosView';
 import ChecadasView from './components/ChecadasView';
 import { NominaRecibosView } from './components/NominaRecibosView';
+import FormatosView from './components/FormatosView';
 import { auth } from './lib/firebase';
 
 
@@ -49,7 +50,7 @@ function App() {
       return { clients: [], visits: [], routes: [], lastSync: null };
     }
   });
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'planner' | 'alerts' | 'clientes' | 'settings' | 'reports' | 'sales_reports' | 'commissions' | 'zones' | 'production' | 'production_lines' | 'purchases' | 'supplies_inventory' | 'production_kpis' | 'production_forecast' | 'estado_resultados' | 'contabilidad' | 'recursos_humanos' | 'checadas' | 'nomina'>('dashboard');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'planner' | 'alerts' | 'clientes' | 'settings' | 'reports' | 'sales_reports' | 'commissions' | 'zones' | 'production' | 'production_lines' | 'purchases' | 'supplies_inventory' | 'production_kpis' | 'production_forecast' | 'estado_resultados' | 'contabilidad' | 'recursos_humanos' | 'checadas' | 'nomina' | 'formatos'>('dashboard');
   const [loading, setLoading] = useState(true);
   const [isOffline, setIsOffline] = useState(false);
   const [pendingOfflineCount, setPendingOfflineCount] = useState<number>(() => getOfflineQueue().length);
@@ -396,6 +397,9 @@ function App() {
   const showSettings = !isAuxiliarContable && !isRH && (isAdmin || hasExtraMenu('settings'));
   const showGroupSystem = showZones || showSettings;
 
+  // Formatos: disponible para TODOS los perfiles EXCEPTO usuarios de ruta (operator)
+  const showFormatos = !isOperator;
+
   const [loginMode, setLoginMode] = useState<'rutas' | 'produccion' | 'gerencia' | 'rh' | 'all'>('rutas');
 
   useEffect(() => {
@@ -406,17 +410,21 @@ function App() {
       return;
     }
     if (user?.role === 'auxiliar_contable') {
-      if (activeTab !== 'contabilidad' && activeTab !== 'estado_resultados') {
+      if (activeTab !== 'contabilidad' && activeTab !== 'estado_resultados' && activeTab !== 'formatos') {
         setActiveTab('contabilidad');
       }
     } else if (user?.role === 'rh' || user?.role === 'recursos_humanos') {
-      if (activeTab !== 'recursos_humanos' && activeTab !== 'checadas' && activeTab !== 'nomina') {
+      if (activeTab !== 'recursos_humanos' && activeTab !== 'checadas' && activeTab !== 'nomina' && activeTab !== 'formatos') {
         setActiveTab('recursos_humanos');
       }
     } else if (user?.role === 'produccion_linea' || user?.role === 'produccion' || user?.role === 'supervisor_produccion') {
-      setActiveTab('production');
+      if (activeTab !== 'formatos') {
+        setActiveTab('production');
+      }
     } else if (user?.role === 'supervisor_rutas' || user?.role === 'supervisor') {
-      setActiveTab('dashboard');
+      if (activeTab !== 'formatos') {
+        setActiveTab('dashboard');
+      }
     } else if (user?.role === 'operator') {
       if (!['dashboard', 'planner', 'sales_reports', 'commissions'].includes(activeTab)) {
         setActiveTab('planner');
@@ -961,6 +969,33 @@ function App() {
             </div>
           )}
 
+          {/* GRUPO DOCUMENTOS: FORMATOS (TODOS EXCEPTO RUTAS) */}
+          {showFormatos && (
+            <>
+              {(showGroupRoutes || showGroupProduction || showGroupAdmin || showGroupRH) && (
+                <div className="w-px h-6 bg-slate-200 my-auto shrink-0 md:hidden" />
+              )}
+              <div className="flex md:flex-col items-center md:items-stretch gap-1 md:gap-1 md:pt-2 md:border-t md:border-slate-100">
+                <div className="hidden md:flex items-center gap-1.5 px-3 pt-1 pb-1 text-[10px] font-black uppercase tracking-wider text-teal-600">
+                  <FolderDown className="w-3.5 h-3.5" />
+                  <span>Documentos</span>
+                </div>
+
+                <button
+                  onClick={() => setActiveTab('formatos')}
+                  className={`flex items-center gap-2 md:gap-3 px-3.5 md:px-3 py-2 md:py-2.5 rounded-xl text-xs md:text-sm font-bold transition-all whitespace-nowrap shrink-0 ${
+                    activeTab === 'formatos'
+                      ? 'bg-teal-600 text-white shadow-sm'
+                      : 'text-slate-700 hover:bg-teal-50 hover:text-teal-700 bg-slate-50 md:bg-transparent border border-slate-200/60 md:border-transparent'
+                  }`}
+                >
+                  <FolderDown className={`w-4 h-4 md:w-4.5 md:h-4.5 shrink-0 ${activeTab === 'formatos' ? 'text-white' : 'text-teal-600'}`} />
+                  <span>Formatos</span>
+                </button>
+              </div>
+            </>
+          )}
+
           {/* GRUPO 4: SISTEMA Y AJUSTES */}
           {showGroupSystem && (
             <div className="flex md:flex-col items-center md:items-stretch gap-1 md:gap-1 md:pt-2 md:border-t md:border-slate-100">
@@ -1089,6 +1124,7 @@ function App() {
               {activeTab === 'recursos_humanos' && showRecursosHumanos && <RecursosHumanosView token={token!} role={role} user={user} />}
               {activeTab === 'checadas' && showChecadas && <ChecadasView token={token!} role={role} user={user} />}
               {activeTab === 'nomina' && showNomina && <NominaRecibosView token={token!} role={role} user={user} />}
+              {activeTab === 'formatos' && showFormatos && <FormatosView role={role} user={user} />}
             </ErrorBoundary>
           )}
         </div>
