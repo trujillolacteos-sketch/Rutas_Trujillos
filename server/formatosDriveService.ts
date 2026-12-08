@@ -148,7 +148,6 @@ async function listFolderRecursive(
     for (const f of files) {
       if (f.mimeType === 'application/vnd.google-apps.folder') {
         const subPath = currentPath ? `${currentPath} / ${f.name}` : f.name;
-        foldersSet.add(subPath);
         await listFolderRecursive(token, f.id, subPath, depth + 1, items, foldersSet);
         continue;
       }
@@ -162,7 +161,6 @@ async function listFolderRecursive(
       ) {
         if (f.shortcutDetails.targetMimeType === 'application/vnd.google-apps.folder') {
           const subPath = currentPath ? `${currentPath} / ${f.name}` : f.name;
-          foldersSet.add(subPath);
           await listFolderRecursive(token, f.shortcutDetails.targetId, subPath, depth + 1, items, foldersSet);
           continue;
         }
@@ -170,25 +168,27 @@ async function listFolderRecursive(
         effectiveMime = f.shortcutDetails.targetMimeType || f.mimeType;
       }
 
-      // Ignorar Google Forms u otros tipos no descargables
-      if (
-        effectiveMime.startsWith('application/vnd.google-apps.') &&
-        !GOOGLE_EXPORT_MAP[effectiveMime]
-      ) {
+      // Excluir estrictamente cualquier archivo que NO sea PDF (para evitar formatos editables como Excel/Word)
+      const lowerName = String(f.name || '').toLowerCase();
+      const isPdf = effectiveMime === 'application/pdf' || lowerName.endsWith('.pdf');
+      if (!isPdf) {
         continue;
       }
 
-      const { extension, category, isGoogleNative } = detectCategory(effectiveMime, f.name);
+      if (currentPath) {
+        foldersSet.add(currentPath);
+      }
+
       items.push({
         id: effectiveId,
         name: f.name,
-        mimeType: effectiveMime,
+        mimeType: 'application/pdf',
         size: Number(f.size || 0),
         modifiedTime: f.modifiedTime || '',
         folderPath: currentPath,
-        extension,
-        category,
-        isGoogleNative,
+        extension: 'pdf',
+        category: 'pdf',
+        isGoogleNative: false,
       });
     }
 
@@ -261,25 +261,16 @@ export async function downloadFormatoFile(fileId: string): Promise<{
   }
   const item = _cache?.byId.get(cleanId);
   if (!item) {
-    throw Object.assign(new Error('Formato no encontrado dentro de la carpeta autorizada.'), { statusCode: 404 });
+    throw Object.assign(new Error('Formato PDF no encontrado dentro de la carpeta autorizada.'), { statusCode: 404 });
+  }
+  if (item.mimeType !== 'application/pdf' && item.extension !== 'pdf') {
+    throw Object.assign(new Error('Solo se permite la descarga de formatos en PDF.'), { statusCode: 403 });
   }
 
   const token = await getGoogleAccessToken(DRIVE_READONLY_SCOPES);
-  const exportSpec = GOOGLE_EXPORT_MAP[item.mimeType];
-
-  let downloadUrl: string;
-  let contentType: string;
-  let filename: string;
-
-  if (exportSpec) {
-    downloadUrl = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(cleanId)}/export?mimeType=${encodeURIComponent(exportSpec.exportMime)}&supportsAllDrives=true`;
-    contentType = exportSpec.exportMime;
-    filename = sanitizeDownloadFilename(item.name, exportSpec.ext);
-  } else {
-    downloadUrl = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(cleanId)}?alt=media&supportsAllDrives=true`;
-    contentType = item.mimeType || 'application/octet-stream';
-    filename = sanitizeDownloadFilename(item.name, item.extension);
-  }
+  const downloadUrl = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(cleanId)}?alt=media&supportsAllDrives=true`;
+  const contentType = 'application/pdf';
+  const filename = sanitizeDownloadFilename(item.name, 'pdf');
 
   const res = await fetch(downloadUrl, {
     headers: { Authorization: `Bearer ${token}` },

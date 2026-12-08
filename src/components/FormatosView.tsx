@@ -115,7 +115,6 @@ export default function FormatosView({
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [selectedFolder, setSelectedFolder] = useState<string>('ALL');
-  const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [downloadedId, setDownloadedId] = useState<string | null>(null);
 
@@ -209,18 +208,18 @@ export default function FormatosView({
   const filteredItems = useMemo(() => {
     const q = search.trim().toLowerCase();
     return items.filter((item) => {
+      if (item.category !== 'pdf' && item.extension !== 'pdf') return false;
       if (selectedFolder === 'ROOT' && item.folderPath) return false;
       if (selectedFolder !== 'ALL' && selectedFolder !== 'ROOT' && item.folderPath !== selectedFolder) {
         return false;
       }
-      if (selectedCategory !== 'ALL' && item.category !== selectedCategory) return false;
       if (q) {
         const hay = `${item.name} ${item.folderPath} ${item.extension}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [items, search, selectedFolder, selectedCategory]);
+  }, [items, search, selectedFolder]);
 
   const groupedByFolder = useMemo(() => {
     const map = new Map<string, FormatoFileItem[]>();
@@ -255,13 +254,13 @@ export default function FormatosView({
             <h2 className="text-2xl font-bold text-slate-900 tracking-tight">
               Formatos Disponibles
             </h2>
-            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-teal-50 text-teal-700 border border-teal-200">
+            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-rose-50 text-rose-700 border border-rose-200">
               <Lock className="w-3 h-3" />
-              Solo descarga
+              Solo PDF · Solo descarga
             </span>
           </div>
           <p className="text-slate-500 text-sm mt-1">
-            Descarga los formatos oficiales vigentes para impresión o uso administrativo.
+            Consulta y descarga formatos oficiales en PDF listos para imprimir (no editables).
           </p>
         </div>
 
@@ -290,26 +289,9 @@ export default function FormatosView({
             />
           </div>
 
-          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-            {[
-              { id: 'ALL', label: `Todos (${items.length})` },
-              { id: 'pdf', label: `PDF (${items.filter((i) => i.category === 'pdf').length})` },
-              { id: 'excel', label: `Excel (${items.filter((i) => i.category === 'excel').length})` },
-              { id: 'word', label: `Word (${items.filter((i) => i.category === 'word').length})` },
-            ].map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setSelectedCategory(tab.id)}
-                className={`px-3 py-2 rounded-xl text-xs font-bold whitespace-nowrap transition-all ${
-                  selectedCategory === tab.id
-                    ? 'bg-teal-600 text-white shadow-sm'
-                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
+          <div className="flex items-center gap-2 text-xs font-bold text-slate-500 px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl shrink-0">
+            <FileText className="w-4 h-4 text-rose-600" />
+            <span>{filteredItems.length} {filteredItems.length === 1 ? 'PDF disponible' : 'PDFs disponibles'}</span>
           </div>
         </div>
 
@@ -464,7 +446,7 @@ export default function FormatosView({
                         ) : (
                           <>
                             <Download className="w-4 h-4" />
-                            <span>Descargar</span>
+                            <span>Descargar PDF</span>
                           </>
                         )}
                       </button>
