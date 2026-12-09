@@ -5,6 +5,8 @@ export const FORMATOS_DRIVE_FOLDER_ID =
 
 const DRIVE_READONLY_SCOPES = ['https://www.googleapis.com/auth/drive.readonly'];
 
+export type FormatoArea = 'clientes' | 'recepcion' | 'planta' | 'capacitacion' | 'general';
+
 export interface FormatoFileItem {
   id: string;
   name: string;
@@ -14,7 +16,136 @@ export interface FormatoFileItem {
   folderPath: string;
   extension: string;
   category: 'pdf' | 'excel' | 'word' | 'presentation' | 'image' | 'other';
+  area: FormatoArea;
   isGoogleNative: boolean;
+}
+
+function normalizeMatch(str: string): string {
+  return String(str || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+}
+
+export function classifyFormatoArea(folderPath: string, name: string): FormatoArea {
+  const f = normalizeMatch(folderPath);
+  const n = normalizeMatch(name);
+
+  if (
+    f.includes('cliente') ||
+    f.includes('depuracion') ||
+    f.includes('ruta') ||
+    n.includes('depuracion') ||
+    n.includes('clientes')
+  ) {
+    return 'clientes';
+  }
+
+  if (
+    f.includes('01_recepcion') ||
+    f.includes('recepcion') ||
+    f.includes('compras') ||
+    /^lt-rec-/i.test(n) ||
+    n.includes('recepcion')
+  ) {
+    return 'recepcion';
+  }
+
+  if (
+    f.includes('02_almacenamiento') ||
+    f.includes('almacenamiento') ||
+    f.includes('peps') ||
+    f.includes('03_produccion') ||
+    f.includes('produccion') ||
+    f.includes('04_empaque') ||
+    f.includes('empaque') ||
+    f.includes('05_limpieza') ||
+    f.includes('limpieza') ||
+    f.includes('poes') ||
+    f.includes('06_mantenimiento') ||
+    f.includes('mantenimiento') ||
+    f.includes('calibracion') ||
+    /^lt-(alm|pro|emp|lim|mto)-/i.test(n)
+  ) {
+    return 'planta';
+  }
+
+  if (
+    f.includes('07_capacitacion') ||
+    f.includes('capacitacion') ||
+    f.includes('bpm') ||
+    /^lt-cap-/i.test(n)
+  ) {
+    return 'capacitacion';
+  }
+
+  return 'general';
+}
+
+export function getRoleAccessPolicy(rawRole: string): {
+  allowed: boolean;
+  allowedAreas: FormatoArea[] | 'ALL';
+  accessLabel: string;
+} {
+  const role = normalizeMatch(rawRole);
+
+  if (!role || role === 'operator' || role === 'ruta') {
+    return { allowed: false, allowedAreas: [], accessLabel: 'Sin acceso' };
+  }
+
+  if (role === 'admin' || role === 'gerencia') {
+    return { allowed: true, allowedAreas: 'ALL', accessLabel: 'Todos los formatos' };
+  }
+
+  if (role === 'supervisor_produccion') {
+    return {
+      allowed: true,
+      allowedAreas: ['recepcion', 'planta'],
+      accessLabel: 'Recepción y Operación de Planta',
+    };
+  }
+
+  if (role === 'compras') {
+    return {
+      allowed: true,
+      allowedAreas: ['recepcion'],
+      accessLabel: 'Recepción e Insumos',
+    };
+  }
+
+  if (role === 'produccion' || role === 'produccion_linea') {
+    return {
+      allowed: true,
+      allowedAreas: ['planta'],
+      accessLabel: 'Operación de Planta',
+    };
+  }
+
+  if (role === 'supervisor_rutas' || role === 'supervisor') {
+    return {
+      allowed: true,
+      allowedAreas: ['clientes'],
+      accessLabel: 'Revisión de Clientes',
+    };
+  }
+
+  if (role === 'rh' || role === 'recursos_humanos' || role === 'auxiliar_contable') {
+    return {
+      allowed: true,
+      allowedAreas: ['recepcion', 'planta', 'capacitacion', 'general'],
+      accessLabel: 'Formatos Administrativos y Planta (sin clientes)',
+    };
+  }
+
+  return { allowed: false, allowedAreas: [], accessLabel: 'Sin acceso' };
+}
+
+export function isItemAllowedForRole(item: FormatoFileItem, rawRole: string): boolean {
+  const policy = getRoleAccessPolicy(rawRole);
+  if (!policy.allowed) return false;
+  if (policy.allowedAreas === 'ALL') return true;
+  return policy.allowedAreas.includes(item.area);
 }
 
 interface CacheEntry {
@@ -188,6 +319,7 @@ async function listFolderRecursive(
         folderPath: currentPath,
         extension: 'pdf',
         category: 'pdf',
+        area: classifyFormatoArea(currentPath, f.name),
         isGoogleNative: false,
       });
     }
@@ -242,10 +374,47 @@ export async function listFormatosFiles(forceRefresh = false): Promise<{
 }
 
 /**
- * Descarga de forma segura un archivo perteneciente exclusivamente a la carpeta Formatos.
- * Devuelve el binario listo para enviarse como Content-Disposition: attachment (solo descarga).
+ * Lista los formatos PDF disponibles filtrados estrictamente por el rol del usuario (solo lectura).
  */
-export async function downloadFormatoFile(fileId: string): Promise<{
+export async function listFormatosFilesForRole(
+  role: string,
+  forceRefresh = false
+): Promise<{
+  items: FormatoFileItem[];
+  folders: string[];
+  updatedAt: string;
+  accessLabel: string;
+}> {
+  const policy = getRoleAccessPolicy(role);
+  if (!policy.allowed) {
+    throw Object.assign(
+      new Error('Acceso restringido: tu perfil no tiene permiso para consultar Formatos.'),
+      { statusCode: 403 }
+    );
+  }
+
+  const all = await listFormatosFiles(forceRefresh);
+  const filteredItems = all.items.filter((item) => isItemAllowedForRole(item, role));
+  const filteredFolders = Array.from(
+    new Set(filteredItems.map((i) => i.folderPath).filter(Boolean))
+  ).sort((a, b) => a.localeCompare(b, 'es'));
+
+  return {
+    items: filteredItems,
+    folders: filteredFolders,
+    updatedAt: all.updatedAt,
+    accessLabel: policy.accessLabel,
+  };
+}
+
+/**
+ * Descarga de forma segura un archivo PDF perteneciente exclusivamente a la carpeta Formatos
+ * y autorizado para el rol del solicitante.
+ */
+export async function downloadFormatoFile(
+  fileId: string,
+  role?: string
+): Promise<{
   buffer: Buffer;
   contentType: string;
   filename: string;
@@ -253,6 +422,16 @@ export async function downloadFormatoFile(fileId: string): Promise<{
   const cleanId = String(fileId || '').trim();
   if (!cleanId || !/^[a-zA-Z0-9_-]{10,100}$/.test(cleanId)) {
     throw Object.assign(new Error('Identificador de formato inválido.'), { statusCode: 400 });
+  }
+
+  if (role !== undefined) {
+    const policy = getRoleAccessPolicy(role);
+    if (!policy.allowed) {
+      throw Object.assign(
+        new Error('Acceso restringido: tu perfil no tiene permiso para descargar Formatos.'),
+        { statusCode: 403 }
+      );
+    }
   }
 
   // Asegurar que el fileId pertenezca estrictamente a la carpeta Formatos
@@ -265,6 +444,12 @@ export async function downloadFormatoFile(fileId: string): Promise<{
   }
   if (item.mimeType !== 'application/pdf' && item.extension !== 'pdf') {
     throw Object.assign(new Error('Solo se permite la descarga de formatos en PDF.'), { statusCode: 403 });
+  }
+  if (role !== undefined && !isItemAllowedForRole(item, role)) {
+    throw Object.assign(
+      new Error('Acceso restringido: este formato no está autorizado para tu rol.'),
+      { statusCode: 403 }
+    );
   }
 
   const token = await getGoogleAccessToken(DRIVE_READONLY_SCOPES);

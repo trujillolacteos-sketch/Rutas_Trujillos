@@ -100,6 +100,12 @@ function getCategoryStyle(category: FormatoFileItem['category']) {
   }
 }
 
+function formatFolderDisplayName(folderPath: string): string {
+  if (!folderPath) return 'Formatos Generales';
+  const cleaned = folderPath.replace(/^01_PDF_Listos_Para_Imprimir\s*\/\s*/i, '').trim();
+  return cleaned.replace(/_/g, ' ');
+}
+
 export default function FormatosView({
   role,
   user,
@@ -109,6 +115,7 @@ export default function FormatosView({
 }) {
   const [items, setItems] = useState<FormatoFileItem[]>([]);
   const [folders, setFolders] = useState<string[]>([]);
+  const [accessLabel, setAccessLabel] = useState<string>('');
   const [updatedAt, setUpdatedAt] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -120,6 +127,12 @@ export default function FormatosView({
 
   const isRouteOperator = role === 'operator' || user?.role === 'operator';
 
+  const authHeaders = (): Record<string, string> => {
+    const h: Record<string, string> = { 'X-User-Role': role };
+    if (user?.username) h['X-Username'] = user.username;
+    return h;
+  };
+
   const fetchFormatos = async (forceRefresh = false) => {
     if (isRouteOperator) return;
     if (forceRefresh) setRefreshing(true);
@@ -128,7 +141,7 @@ export default function FormatosView({
     try {
       const url = forceRefresh ? '/api/formatos?refresh=1' : '/api/formatos';
       const res = await apiFetch(url, {
-        headers: { 'X-User-Role': role },
+        headers: authHeaders(),
         cache: 'no-store',
       });
       const data = await res.json();
@@ -137,6 +150,7 @@ export default function FormatosView({
       }
       setItems(Array.isArray(data.items) ? data.items : []);
       setFolders(Array.isArray(data.folders) ? data.folders : []);
+      setAccessLabel(data.accessLabel || '');
       setUpdatedAt(data.updatedAt || null);
     } catch (e: any) {
       setError(e?.message || 'Error de conexión al consultar formatos.');
@@ -147,8 +161,9 @@ export default function FormatosView({
   };
 
   useEffect(() => {
+    setSelectedFolder('ALL');
     fetchFormatos(false);
-  }, [role]);
+  }, [role, user?.username]);
 
   const handleDownload = async (item: FormatoFileItem) => {
     if (downloadingId) return;
@@ -156,7 +171,7 @@ export default function FormatosView({
     setError(null);
     try {
       const res = await apiFetch(`/api/formatos/${encodeURIComponent(item.id)}/download`, {
-        headers: { 'X-User-Role': role },
+        headers: authHeaders(),
         cache: 'no-store',
       });
       if (!res.ok) {
@@ -224,7 +239,7 @@ export default function FormatosView({
   const groupedByFolder = useMemo(() => {
     const map = new Map<string, FormatoFileItem[]>();
     filteredItems.forEach((item) => {
-      const key = item.folderPath || 'Formatos Generales';
+      const key = formatFolderDisplayName(item.folderPath);
       if (!map.has(key)) map.set(key, []);
       map.get(key)!.push(item);
     });
@@ -258,6 +273,11 @@ export default function FormatosView({
               <Lock className="w-3 h-3" />
               Solo PDF · Solo descarga
             </span>
+            {accessLabel && (
+              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-teal-50 text-teal-700 border border-teal-200">
+                {accessLabel}
+              </span>
+            )}
           </div>
           <p className="text-slate-500 text-sm mt-1">
             Consulta y descarga formatos oficiales en PDF listos para imprimir (no editables).
@@ -337,7 +357,7 @@ export default function FormatosView({
                     : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                 }`}
               >
-                {folder}
+                {formatFolderDisplayName(folder)}
               </button>
             ))}
           </div>

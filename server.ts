@@ -147,7 +147,7 @@ import {
   updateNominaRuta
 } from './server/nominaService.ts';
 import {
-  listFormatosFiles,
+  listFormatosFilesForRole,
   downloadFormatoFile
 } from './server/formatosDriveService.ts';
 
@@ -3353,39 +3353,42 @@ async function startServer() {
 
 
   // ============================================================================
-  // MÓDULO DE FORMATOS (SOLO LECTURA Y DESCARGA - ACCESIBLE A TODOS EXCEPTO RUTAS)
+  // MÓDULO DE FORMATOS (SOLO PDF · SOLO DESCARGA · FILTRADO ESTRICTO POR ROL)
   // ============================================================================
-  const assertNotRouteOperator = async (req: AuthRequest, res: express.Response): Promise<boolean> => {
-    const headerRole = String(req.headers['x-user-role'] || req.query.role || '').trim().toLowerCase();
-    if (headerRole === 'operator' || headerRole === 'ruta') {
-      res.status(403).json({
-        success: false,
-        error: 'Acceso restringido: el menú de Formatos no está disponible para usuarios de ruta.'
-      });
-      return false;
-    }
+  const resolveFormatosRole = async (req: AuthRequest): Promise<string> => {
+    // 1. Si viene usuario Firebase autenticado real, consultar su rol en servidor
     if (req.user?.uid && !req.user.uid.startsWith('local-')) {
       try {
         const dbRole = String((await getUserRole(req.user.uid)) || '').trim().toLowerCase();
-        if (dbRole === 'operator' || dbRole === 'ruta') {
-          res.status(403).json({
-            success: false,
-            error: 'Acceso restringido: el menú de Formatos no está disponible para usuarios de ruta.'
-          });
-          return false;
+        if (dbRole) return dbRole;
+      } catch {}
+    }
+
+    // 2. Si viene X-Username, cruzar contra state.users para usar el rol autoritativo del servidor
+    const rawUsername = String(req.headers['x-username'] || '').trim().toLowerCase();
+    if (rawUsername) {
+      try {
+        const curState = loadState();
+        const matched = (curState.users || []).find(
+          (u: any) => String(u.username || '').trim().toLowerCase() === rawUsername
+        );
+        if (matched && matched.role) {
+          return String(matched.role).trim().toLowerCase();
         }
       } catch {}
     }
-    return true;
+
+    // 3. Fallback a X-User-Role / query.role
+    return String(req.headers['x-user-role'] || req.query.role || '').trim().toLowerCase();
   };
 
   app.get('/api/formatos', requireAuth, async (req: AuthRequest, res) => {
     try {
-      if (!(await assertNotRouteOperator(req, res))) return;
+      const effectiveRole = await resolveFormatosRole(req);
       const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
-      const result = await listFormatosFiles(forceRefresh);
+      const result = await listFormatosFilesForRole(effectiveRole, forceRefresh);
       res.setHeader('Cache-Control', 'no-store');
-      res.json({ success: true, ...result });
+      res.json({ success: true, role: effectiveRole, ...result });
     } catch (err: any) {
       console.error('[GET /api/formatos] Error:', err?.message || err);
       res.status(err?.statusCode || 500).json({
@@ -3397,9 +3400,9 @@ async function startServer() {
 
   app.get('/api/formatos/:fileId/download', requireAuth, async (req: AuthRequest, res) => {
     try {
-      if (!(await assertNotRouteOperator(req, res))) return;
+      const effectiveRole = await resolveFormatosRole(req);
       const { fileId } = req.params;
-      const { buffer, contentType, filename } = await downloadFormatoFile(fileId);
+      const { buffer, contentType, filename } = await downloadFormatoFile(fileId, effectiveRole);
       const asciiFallback = filename.replace(/[^\x20-\x7E]/g, '_').replace(/"/g, '');
       res.setHeader('Content-Type', contentType);
       res.setHeader(
