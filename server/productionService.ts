@@ -22,6 +22,9 @@ export interface PurchaseRecord {
   itemNombre: string;
   isIngredient: boolean;
   proveedor: string;
+  loteOrigen: string;
+  origenProveedor?: string;
+  fechaCaducidad?: string;
   empaqueTipo: string;
   empaquesCantidad: number;
   contenidoPorEmpaque: number;
@@ -264,6 +267,9 @@ export function saveLocalPurchases(records: PurchaseRecord[]) {
 export interface PurchaseLineInput {
   itemNombre: string;
   isIngredient?: boolean;
+  loteOrigen: string;
+  origenProveedor?: string;
+  fechaCaducidad?: string;
   empaqueTipo: string;
   empaquesCantidad: number;
   contenidoPorEmpaque: number;
@@ -275,6 +281,45 @@ export interface PurchaseLineInput {
   notas?: string;
 }
 
+// Catálogo de lotes de origen comprados recientemente por insumo (para trazabilidad en Producción)
+export function getIngredientLotsCatalog(): Record<
+  string,
+  {
+    loteOrigen: string;
+    proveedor: string;
+    fechaCompra: string;
+    fechaCaducidad?: string;
+    folio?: string;
+    unidadBase?: string;
+  }[]
+> {
+  const purchases = loadLocalPurchases();
+  const byItem: Record<string, any[]> = {};
+  const seen = new Set<string>();
+
+  for (const p of purchases) {
+    const lote = String((p as any).loteOrigen || '').trim();
+    if (!lote) continue;
+    const key = (p.itemNombre || '').trim();
+    if (!key) continue;
+    const dedup = `${key.toLowerCase()}::${lote.toLowerCase()}`;
+    if (seen.has(dedup)) continue;
+    seen.add(dedup);
+    if (!byItem[key]) byItem[key] = [];
+    if (byItem[key].length < 15) {
+      byItem[key].push({
+        loteOrigen: lote,
+        proveedor: p.origenProveedor || p.proveedor || 'General',
+        fechaCompra: p.fechaCompra || '',
+        fechaCaducidad: p.fechaCaducidad || '',
+        folio: p.folio || '',
+        unidadBase: p.unidadBase || ''
+      });
+    }
+  }
+  return byItem;
+}
+
 // Record Purchase (Single or Multi-Line Invoice), convert to Base Unit ($/kg, $/lt, $/pz, $/un), update config & Google Sheets
 export async function recordPurchase(data: {
   fechaCompra: string;
@@ -283,6 +328,9 @@ export async function recordPurchase(data: {
   notas?: string;
   itemNombre?: string;
   isIngredient?: boolean;
+  loteOrigen?: string;
+  origenProveedor?: string;
+  fechaCaducidad?: string;
   empaqueTipo?: string;
   empaquesCantidad?: number;
   contenidoPorEmpaque?: number;
@@ -298,6 +346,9 @@ export async function recordPurchase(data: {
       linesToProcess.push({
         itemNombre: data.itemNombre,
         isIngredient: data.isIngredient ?? true,
+        loteOrigen: String(data.loteOrigen || '').trim(),
+        origenProveedor: data.origenProveedor,
+        fechaCaducidad: data.fechaCaducidad,
         empaqueTipo: data.empaqueTipo || 'Saco',
         empaquesCantidad: Number(data.empaquesCantidad) || 1,
         contenidoPorEmpaque: Number(data.contenidoPorEmpaque) || 1,
@@ -307,6 +358,17 @@ export async function recordPurchase(data: {
       });
     } else {
       return { success: false, message: 'No se enviaron líneas de compra para registrar.' };
+    }
+
+    // Validación obligatoria de trazabilidad: Lote de Origen requerido en TODAS las líneas de compra
+    for (let i = 0; i < linesToProcess.length; i++) {
+      const l = linesToProcess[i];
+      if (!String(l.loteOrigen || '').trim()) {
+        return {
+          success: false,
+          message: `Trazabilidad obligatoria: falta el "Lote de Origen" del proveedor en la línea #${i + 1} (${l.itemNombre || 'Insumo'}). Captura el lote del envase o certificado antes de guardar.`
+        };
+      }
     }
 
     const config = getProductionConfig();
@@ -358,6 +420,9 @@ export async function recordPurchase(data: {
         itemNombre: line.itemNombre.trim(),
         isIngredient: line.isIngredient ?? true,
         proveedor: data.proveedor || 'General',
+        loteOrigen: String(line.loteOrigen || '').trim(),
+        origenProveedor: (line.origenProveedor || data.proveedor || 'General').trim(),
+        fechaCaducidad: line.fechaCaducidad ? String(line.fechaCaducidad).trim() : '',
         empaqueTipo: line.empaqueTipo,
         empaquesCantidad,
         contenidoPorEmpaque,
@@ -381,6 +446,25 @@ export async function recordPurchase(data: {
     const purchases = loadLocalPurchases();
     purchases.unshift(...newPurchases);
     saveLocalPurchases(purchases);
+
+    // Respaldo de trazabilidad de compras con Lote de Origen en Google Sheets (no bloqueante si pestaña no existe)
+    appendRowsToSheet(
+      'Compras',
+      newPurchases.map((p) => [
+        p.fechaCompra,
+        p.folio || '',
+        p.proveedor,
+        p.itemNombre,
+        p.loteOrigen,
+        p.fechaCaducidad || '',
+        `${p.empaquesCantidad} ${p.empaqueTipo} x ${p.contenidoPorEmpaque} ${p.unidadBase}`,
+        p.totalUnidadesBase,
+        p.unidadBase,
+        p.costoTotal,
+        p.costoUnitarioBase,
+        p.notas || ''
+      ])
+    ).catch(() => {});
 
     // Sync all updated costs to Google Sheets 'Costos' tab (clear and write)
     await updateProductionCosts(config.ingredients);

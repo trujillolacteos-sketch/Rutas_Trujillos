@@ -37,6 +37,7 @@ import {
   loadLocalPurchases,
   saveLocalPurchases,
   recordPurchase,
+  getIngredientLotsCatalog,
   fetchOdooDairyCatalog,
   configureProductSku,
   getSuppliesInventory,
@@ -63,6 +64,7 @@ import {
   initPipelineOnStartup,
   getPipelineState,
   getTraceabilityChain,
+  createPipelineRecepcionLeche,
   createPipelineDescremado,
   createPipelineBase,
   createPipelineEspecializacion,
@@ -1958,6 +1960,17 @@ async function startServer() {
     }
   });
 
+  app.post('/api/production/pipeline/recepcion-leche', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const role = await getUserRole(req.user!.uid);
+      if (!canUsePipeline(role)) return res.status(403).json({ error: 'Forbidden' });
+      const result = await createPipelineRecepcionLeche(req.body);
+      res.json(result);
+    } catch (err: any) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
   app.post('/api/production/pipeline/descremado', requireAuth, async (req: AuthRequest, res) => {
     try {
       const role = await getUserRole(req.user!.uid);
@@ -2262,6 +2275,14 @@ async function startServer() {
         production: loadLocalProduction(),
         packaging: loadLocalPackaging()
       });
+    } catch (err: any) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  app.get('/api/production/ingredient-lots', requireAuth, (_req, res) => {
+    try {
+      res.json(getIngredientLotsCatalog());
     } catch (err: any) {
       res.status(500).json({ error: err.message });
     }

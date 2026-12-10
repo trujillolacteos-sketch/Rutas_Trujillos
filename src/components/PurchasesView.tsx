@@ -50,6 +50,9 @@ interface PurchaseRecord {
   itemNombre: string;
   isIngredient: boolean;
   proveedor: string;
+  loteOrigen?: string;
+  origenProveedor?: string;
+  fechaCaducidad?: string;
   empaqueTipo: string;
   empaquesCantidad: number;
   contenidoPorEmpaque: number;
@@ -70,6 +73,8 @@ interface InvoiceLine {
   id: string;
   itemNombre: string;
   isIngredient: boolean;
+  loteOrigen: string;
+  fechaCaducidad?: string;
   empaqueTipo: string;
   empaquesCantidad: number;
   contenidoPorEmpaque: number;
@@ -126,6 +131,8 @@ export default function PurchasesView({
   // Costo e Impuestos (formato limpio y conciso)
   const [costoTotal, setCostoTotal] = useState<number | ''>('');
   const [impuestoTipo, setImpuestoTipo] = useState<'sin_iva' | 'mas_iva' | 'iva_incluido'>('sin_iva');
+  const [loteOrigenLinea, setLoteOrigenLinea] = useState<string>('');
+  const [fechaCaducidadLinea, setFechaCaducidadLinea] = useState<string>('');
   const [notasLinea, setNotasLinea] = useState<string>('');
 
   // Catalog Table State
@@ -309,6 +316,10 @@ export default function PurchasesView({
       setErrorMessage('Por favor selecciona o escribe el insumo para agregarlo a la factura.');
       return;
     }
+    if (!loteOrigenLinea.trim()) {
+      setErrorMessage('Trazabilidad obligatoria: captura el "Lote de Origen" del proveedor (envase / certificado) antes de agregar la línea.');
+      return;
+    }
     if (!costoTotal || Number(costoTotal) <= 0) {
       setErrorMessage('Por favor ingresa el costo de este insumo.');
       return;
@@ -333,6 +344,8 @@ export default function PurchasesView({
       id: `line-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
       itemNombre: selectedItemName.trim(),
       isIngredient: isIngredientType,
+      loteOrigen: loteOrigenLinea.trim(),
+      fechaCaducidad: fechaCaducidadLinea.trim() || undefined,
       empaqueTipo,
       empaquesCantidad: qty,
       contenidoPorEmpaque: cont,
@@ -350,9 +363,11 @@ export default function PurchasesView({
 
     setInvoiceLines(prev => [...prev, newLine]);
     setCostoTotal('');
+    setLoteOrigenLinea('');
+    setFechaCaducidadLinea('');
     setNotasLinea('');
     setErrorMessage(null);
-    setSuccessMessage(`✓ Línea "${newLine.itemNombre}" ($${totalLínea.toFixed(2)} MXN) agregada a la factura.`);
+    setSuccessMessage(`✓ Línea "${newLine.itemNombre}" (Lote Origen: ${newLine.loteOrigen} · $${totalLínea.toFixed(2)} MXN) agregada a la factura.`);
   };
 
   // Action: Remove a line from the Invoice Accumulator
@@ -374,6 +389,10 @@ export default function PurchasesView({
 
     let linesToSubmit = [...invoiceLines];
     if (selectedItemName.trim() && costoTotal && Number(costoTotal) > 0) {
+      if (!loteOrigenLinea.trim()) {
+        setErrorMessage('Trazabilidad obligatoria: captura el "Lote de Origen" del proveedor para la línea actual antes de guardar la factura.');
+        return;
+      }
       const qty = Number(empaquesCantidad) || 1;
       const cont = Number(contenidoPorEmpaque) || 1;
       const totalBase = qty * cont;
@@ -385,6 +404,8 @@ export default function PurchasesView({
         id: `line-${Date.now()}`,
         itemNombre: selectedItemName.trim(),
         isIngredient: isIngredientType,
+        loteOrigen: loteOrigenLinea.trim(),
+        fechaCaducidad: fechaCaducidadLinea.trim() || undefined,
         empaqueTipo,
         empaquesCantidad: qty,
         contenidoPorEmpaque: cont,
@@ -420,6 +441,9 @@ export default function PurchasesView({
         lines: linesToSubmit.map(l => ({
           itemNombre: l.itemNombre,
           isIngredient: l.isIngredient,
+          loteOrigen: l.loteOrigen,
+          origenProveedor: proveedor.trim() || 'General',
+          fechaCaducidad: l.fechaCaducidad || '',
           empaqueTipo: l.empaqueTipo,
           empaquesCantidad: l.empaquesCantidad,
           contenidoPorEmpaque: l.contenidoPorEmpaque,
@@ -443,6 +467,8 @@ export default function PurchasesView({
         setSuccessMessage(data.message || `¡Factura registrada con éxito (${linesToSubmit.length} líneas) y Google Sheets actualizado!`);
         setInvoiceLines([]);
         setCostoTotal('');
+        setLoteOrigenLinea('');
+        setFechaCaducidadLinea('');
         setFolio('');
         setNotasLinea('');
         setNotasFactura('');
@@ -577,6 +603,7 @@ export default function PurchasesView({
     return purchases.filter(p =>
       (p.itemNombre || '').toLowerCase().includes(q) ||
       (p.proveedor || '').toLowerCase().includes(q) ||
+      (p.loteOrigen || '').toLowerCase().includes(q) ||
       (p.folio || '').toLowerCase().includes(q) ||
       (p.empaqueTipo || '').toLowerCase().includes(q)
     );
@@ -985,6 +1012,45 @@ export default function PurchasesView({
                 </div>
               </div>
 
+              {/* Trazabilidad Obligatoria: Lote de Origen y Caducidad */}
+              <div className="p-3.5 bg-amber-50/70 rounded-xl border border-amber-300 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-black text-amber-900 uppercase tracking-wider flex items-center gap-1.5">
+                    <Tag className="w-3.5 h-3.5 text-amber-700" />
+                    Trazabilidad Obligatoria de Origen (LT-REC-01 / LT-REC-02)
+                  </span>
+                  <span className="text-[10px] font-black bg-rose-100 text-rose-700 px-2 py-0.5 rounded-full border border-rose-200">
+                    Lote Requerido *
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="text-xs font-bold text-slate-800 block mb-1">
+                      Lote de Origen (Proveedor) <span className="text-rose-600">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      placeholder="Ej. LOT-260412-A / Certificado Prov."
+                      value={loteOrigenLinea}
+                      onChange={e => setLoteOrigenLinea(e.target.value)}
+                      className="w-full px-3 py-2 bg-white border border-amber-300 rounded-lg text-xs font-bold text-slate-900 focus:ring-2 focus:ring-amber-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-xs font-semibold text-slate-700 block mb-1">
+                      Fecha de Caducidad (Opcional / PEPS)
+                    </label>
+                    <input
+                      type="date"
+                      value={fechaCaducidadLinea}
+                      onChange={e => setFechaCaducidadLinea(e.target.value)}
+                      className="w-full px-3 py-2 bg-white border border-amber-200 rounded-lg text-xs font-medium text-slate-800 focus:ring-2 focus:ring-amber-500"
+                    />
+                  </div>
+                </div>
+              </div>
+
               <div>
                 <label className="text-xs font-semibold text-slate-600 block mb-1">Notas de esta Línea (Opcional)</label>
                 <input
@@ -1000,7 +1066,7 @@ export default function PurchasesView({
               <button
                 type="button"
                 onClick={handleAddLineToInvoice}
-                disabled={!selectedItemName || !costoTotal || Number(costoTotal) <= 0}
+                disabled={!selectedItemName || !loteOrigenLinea.trim() || !costoTotal || Number(costoTotal) <= 0}
                 className="w-full py-3 bg-blue-600 hover:bg-blue-700 active:scale-[0.99] text-white font-bold text-sm rounded-xl transition-all shadow-md flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 <PlusCircle className="w-4 h-4" />
@@ -1152,6 +1218,7 @@ export default function PurchasesView({
                     <tr>
                       <th className="p-3">#</th>
                       <th className="p-3">Insumo / Material</th>
+                      <th className="p-3">Lote Origen *</th>
                       <th className="p-3">Tipo</th>
                       <th className="p-3">Presentación Comprada</th>
                       <th className="p-3 text-right">Total Base</th>
@@ -1168,6 +1235,14 @@ export default function PurchasesView({
                       <tr key={line.id} className="hover:bg-slate-50/70 transition-colors">
                         <td className="p-3 font-bold text-slate-400">{idx + 1}</td>
                         <td className="p-3 font-bold text-slate-900">{line.itemNombre}</td>
+                        <td className="p-3">
+                          <span className="px-2 py-0.5 rounded-md text-[11px] font-black bg-amber-50 text-amber-800 border border-amber-200 font-mono">
+                            {line.loteOrigen}
+                          </span>
+                          {line.fechaCaducidad && (
+                            <div className="text-[10px] text-slate-400 mt-0.5">Cad: {line.fechaCaducidad}</div>
+                          )}
+                        </td>
                         <td className="p-3">
                           {line.isIngredient ? (
                             <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-50 text-blue-700 border border-blue-200">
@@ -1499,6 +1574,7 @@ export default function PurchasesView({
                     <th className="p-3.5">Fecha</th>
                     <th className="p-3.5">Folio</th>
                     <th className="p-3.5">Insumo / Material</th>
+                    <th className="p-3.5">Lote Origen *</th>
                     <th className="p-3.5">Proveedor</th>
                     <th className="p-3.5">Presentación Comprada</th>
                     <th className="p-3.5 text-right">Total Unidades Base</th>
@@ -1515,6 +1591,20 @@ export default function PurchasesView({
                       <td className="p-3.5 font-bold text-slate-800">{p.fechaCompra}</td>
                       <td className="p-3.5 text-slate-500">{p.folio || '---'}</td>
                       <td className="p-3.5 font-bold text-slate-900">{p.itemNombre}</td>
+                      <td className="p-3.5">
+                        {p.loteOrigen ? (
+                          <div>
+                            <span className="px-2 py-0.5 rounded-md text-[11px] font-black bg-amber-50 text-amber-800 border border-amber-200 font-mono">
+                              {p.loteOrigen}
+                            </span>
+                            {p.fechaCaducidad && (
+                              <div className="text-[10px] text-slate-400 mt-0.5">Cad: {p.fechaCaducidad}</div>
+                            )}
+                          </div>
+                        ) : (
+                          <span className="text-slate-400 text-[11px]">Sin lote (previo)</span>
+                        )}
+                      </td>
                       <td className="p-3.5 text-slate-600">{p.proveedor}</td>
                       <td className="p-3.5 text-slate-600">
                         {p.empaquesCantidad} {p.empaqueTipo}s de {p.contenidoPorEmpaque} {p.unidadBase}

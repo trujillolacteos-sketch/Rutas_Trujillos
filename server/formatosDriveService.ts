@@ -66,7 +66,10 @@ export function classifyFormatoArea(folderPath: string, name: string): FormatoAr
     f.includes('06_mantenimiento') ||
     f.includes('mantenimiento') ||
     f.includes('calibracion') ||
-    /^lt-(alm|pro|emp|lim|mto)-/i.test(n)
+    f.includes('08_calidad') ||
+    f.includes('calidad') ||
+    f.includes('trazabilidad') ||
+    /^lt-(alm|pro|emp|lim|mto|cal)-/i.test(n)
   ) {
     return 'planta';
   }

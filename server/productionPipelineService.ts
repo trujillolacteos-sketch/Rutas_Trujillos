@@ -22,14 +22,17 @@ import { getGoogleAccessToken } from './googleCredentials.ts';
 const PIPELINE_STORE_FILE = 'production_pipeline_store.json';
 const NEW_SPREADSHEET_ID = process.env.NEW_SPREADSHEET_ID || '1Qh14NXamdskjHWPQj2VaijhwBGPSvSaPl2d76fEvElE';
 
-export type PipelinePhase = 'descremado' | 'base' | 'especializacion' | 'empaque';
+export type PipelinePhase = 'recepcion_leche' | 'descremado' | 'base' | 'especializacion' | 'empaque';
 export type PipelineFamilyId =
+  | 'recepcion_leche'
   | 'descremado'
-  | 'frios'
   | 'calientes'
-  | 'yogurt'
+  | 'frios'
+  | 'fundidos'
   | 'jocoque'
-  | 'mantequilla';
+  | 'crema'
+  | 'mantequilla'
+  | 'yogurt';
 
 export interface SubtypeDefinition {
   id: string;
@@ -43,58 +46,97 @@ export interface SubtypeDefinition {
 export interface FamilyDefinition {
   id: PipelineFamilyId;
   nombre: string;
+  formatoCodigo?: string;
   fases: number;
   descripcion: string;
   unidadBase: 'kg' | 'lt';
   subtipos: SubtypeDefinition[];
   requiereDescremadoOpcional?: boolean;
+  insumosSugeridos?: { nombre: string; origenDefault?: string }[];
 }
 
 /**
- * Catálogo oficial de las 6 familias de planta según el diagrama operativo:
- * - Descremado -> Mozzarella (pasa por Calientes: 4 fases) y Crema
- * - Fríos -> Fresco, Ranchero, Adobera, Panela, Pizzero (3 fases)
- * - Calientes -> Cheddar, Asadero, Chihuahua, Manchego, Oaxaca, Pizzero, Mozzarella (3 fases; 4 si viene de Descremado)
- * - Yogurt -> Base en reposo/acidez -> Separación por sabor + mermeladas -> Empaque (1L, 500mL, 300mL)
- * - Jocoque -> Base fermentada -> Separación por tipo/sabor -> Empaque
- * - Mantequilla -> Base -> Diferenciación -> Empaque
+ * Catálogo oficial alineado 100% con los formatos físicos LT-PRO-01..08 y LT-EMP-01..03:
+ * - Fase 0: Recepción de Leche Cruda / Termo (LT-REC-03) — sin duplicar gastos al usar leche del Termo al día siguiente
+ * - Fase 1: Descremado y Pasteurizado (LT-PRO-01) -> Leche Descremada (para Fundidos/Mozzarella) + Crema Natural (para Crema/Mantequilla)
+ * - 7 Líneas de Producción:
+ *   1. Calientes (LT-PRO-03 / LT-EMP-01): Cheddar, Manchego, Chihuahua
+ *   2. Fríos (LT-PRO-05 / LT-EMP-02): Panela, Fresco, Ranchero, Adobera
+ *   3. Fundidos (LT-PRO-06 / LT-EMP-03): Oaxaca, Mozzarella, Asadero, Pizzero
+ *   4. Jocoques (LT-PRO-07): Líquido, Seco Natural, Seco Saborizado
+ *   5. Crema (LT-PRO-02): Crema Natural, Crema Bolsa
+ *   6. Mantequilla (LT-PRO-08): Con Sal, Sin Sal
+ *   7. Yogurt (LT-PRO-04): 19 sabores + Natural
  */
 export const PIPELINE_FAMILIES: FamilyDefinition[] = [
   {
-    id: 'descremado',
-    nombre: 'Descremado',
-    fases: 4,
-    descripcion: 'Leche entera a descremado: genera Leche Descremada (para Mozzarella/Calientes) y Crema Natural (para Crema).',
-    unidadBase: 'lt',
+    id: 'calientes',
+    nombre: 'Quesos Calientes',
+    formatoCodigo: 'LT-PRO-03',
+    fases: 3,
+    descripcion: 'Pastas calientes: Cheddar, Manchego y Chihuahua (formato LT-PRO-03 / empaque LT-EMP-01).',
+    unidadBase: 'kg',
+    insumosSugeridos: [
+      { nombre: 'Cloruro de Calcio', origenDefault: 'TASSA' },
+      { nombre: 'Cuajo', origenDefault: 'TASSA' },
+      { nombre: 'CULTIVO BGP93', origenDefault: 'RAFF' },
+      { nombre: 'CULTIVO MOT096FE', origenDefault: 'RAFF' },
+      { nombre: 'CULTIVO MOTCO92EE', origenDefault: 'RAFF' },
+      { nombre: 'CULTIVO MS064CP', origenDefault: 'RAFF' },
+      { nombre: 'Sal Refinada', origenDefault: 'TASSA' },
+      { nombre: 'Dióxido', origenDefault: 'TASSA' },
+      { nombre: 'Natamicina', origenDefault: 'TASSA' }
+    ],
     subtipos: [
       {
-        id: 'crema_natural',
-        nombre: 'Crema Natural',
-        configCategories: ['All / Crema', 'Crema Natural'],
-        skuKeywords: ['crema natural']
+        id: 'cheddar',
+        nombre: 'Cheddar',
+        configCategories: ['All / Quesos / Cheddar'],
+        skuKeywords: ['cheddar'],
+        desueradoDiasSugerido: 2,
+        permiteSabores: true
       },
       {
-        id: 'crema_bolsa',
-        nombre: 'Crema Bolsa / Especial',
-        configCategories: ['All / Crema', 'Crema bolsa'],
-        skuKeywords: ['crema bolsa', 'crema especial']
+        id: 'manchego',
+        nombre: 'Manchego',
+        configCategories: ['All / Quesos / Manchego'],
+        skuKeywords: ['manchego'],
+        desueradoDiasSugerido: 2
       },
       {
-        id: 'mozzarella',
-        nombre: 'Mozzarella (vía Calientes)',
-        configCategories: ['All / Quesos / Mozzarella'],
-        skuKeywords: ['mozzarella'],
-        desueradoDiasSugerido: 1
+        id: 'chihuahua',
+        nombre: 'Chihuahua',
+        configCategories: ['All / Quesos / Chihuahua'],
+        skuKeywords: ['chihuahua'],
+        desueradoDiasSugerido: 2
       }
     ]
   },
   {
     id: 'frios',
-    nombre: 'Fríos',
+    nombre: 'Quesos Fríos',
+    formatoCodigo: 'LT-PRO-05',
     fases: 3,
-    descripcion: 'Base fría de quesos frescos y semimaduros con opción de desuerado de hasta 3 días.',
+    descripcion: 'Quesos frescos y prensados en frío: Panela, Fresco, Ranchero y Adoberas (LT-PRO-05 / LT-EMP-02).',
     unidadBase: 'kg',
+    insumosSugeridos: [
+      { nombre: 'Cloruro de Calcio', origenDefault: 'TASSA' },
+      { nombre: 'Cuajo', origenDefault: 'TASSA' },
+      { nombre: 'Sal Refinada', origenDefault: 'TASSA' },
+      { nombre: 'Dióxido', origenDefault: 'TASSA' },
+      { nombre: 'Natamicina', origenDefault: 'TASSA' },
+      { nombre: 'Benzoato', origenDefault: 'TASSA' },
+      { nombre: 'Sorbato', origenDefault: 'TASSA' },
+      { nombre: 'Nitrato', origenDefault: 'TASSA' }
+    ],
     subtipos: [
+      {
+        id: 'panela',
+        nombre: 'Panela',
+        configCategories: ['All / Quesos / Panela'],
+        skuKeywords: ['panela'],
+        desueradoDiasSugerido: 1
+      },
       {
         id: 'fresco',
         nombre: 'Fresco',
@@ -116,38 +158,44 @@ export const PIPELINE_FAMILIES: FamilyDefinition[] = [
         skuKeywords: ['adobera'],
         desueradoDiasSugerido: 3,
         permiteSabores: true
-      },
-      {
-        id: 'panela',
-        nombre: 'Panela',
-        configCategories: ['All / Quesos / Panela'],
-        skuKeywords: ['panela'],
-        desueradoDiasSugerido: 1
-      },
-      {
-        id: 'pizzero_frio',
-        nombre: 'Pizzero',
-        configCategories: ['All/Pizzero', 'Pizzero'],
-        skuKeywords: ['pizzero'],
-        desueradoDiasSugerido: 2
       }
     ]
   },
   {
-    id: 'calientes',
-    nombre: 'Calientes',
+    id: 'fundidos',
+    nombre: 'Quesos Fundidos',
+    formatoCodigo: 'LT-PRO-06',
     fases: 3,
-    descripcion: 'Pastas calientes / fundidas. Mozzarella puede iniciar desde un lote de Descremado (4 fases).',
+    descripcion: 'Pasta hilada y fundidos: Oaxaca, Mozzarella, Asadero y Pizzero. Puede iniciar desde Descremado (LT-PRO-06 / LT-EMP-03).',
     unidadBase: 'kg',
     requiereDescremadoOpcional: true,
+    insumosSugeridos: [
+      { nombre: 'Leche en Polvo', origenDefault: 'SEJUMA / TAASA' },
+      { nombre: 'Sabino', origenDefault: 'Proveedor grasa' },
+      { nombre: 'Cloruro de Calcio', origenDefault: 'TASSA' },
+      { nombre: 'Cuajo', origenDefault: 'TASSA' },
+      { nombre: 'Ácido Cítrico', origenDefault: 'TASSA' },
+      { nombre: 'Citrato', origenDefault: 'TASSA' },
+      { nombre: 'Sal Refinada', origenDefault: 'TASSA' },
+      { nombre: 'Dióxido', origenDefault: 'TASSA' },
+      { nombre: 'Sorbato', origenDefault: 'TASSA' },
+      { nombre: 'Benzoato', origenDefault: 'TASSA' },
+      { nombre: 'Natamicina', origenDefault: 'TASSA' }
+    ],
     subtipos: [
       {
-        id: 'cheddar',
-        nombre: 'Cheddar',
-        configCategories: ['All / Quesos / Cheddar'],
-        skuKeywords: ['cheddar'],
-        desueradoDiasSugerido: 2,
-        permiteSabores: true
+        id: 'oaxaca',
+        nombre: 'Oaxaca',
+        configCategories: ['All / Quesos / Oaxaca'],
+        skuKeywords: ['oaxaca'],
+        desueradoDiasSugerido: 1
+      },
+      {
+        id: 'mozzarella',
+        nombre: 'Mozzarella',
+        configCategories: ['All / Quesos / Mozzarella'],
+        skuKeywords: ['mozzarella'],
+        desueradoDiasSugerido: 1
       },
       {
         id: 'asadero',
@@ -158,110 +206,35 @@ export const PIPELINE_FAMILIES: FamilyDefinition[] = [
         permiteSabores: true
       },
       {
-        id: 'chihuahua',
-        nombre: 'Chihuahua',
-        configCategories: ['All / Quesos / Chihuahua'],
-        skuKeywords: ['chihuahua'],
-        desueradoDiasSugerido: 2
-      },
-      {
-        id: 'manchego',
-        nombre: 'Manchego',
-        configCategories: ['All / Quesos / Manchego'],
-        skuKeywords: ['manchego'],
-        desueradoDiasSugerido: 2
-      },
-      {
-        id: 'oaxaca',
-        nombre: 'Oaxaca',
-        configCategories: ['All / Quesos / Oaxaca'],
-        skuKeywords: ['oaxaca'],
-        desueradoDiasSugerido: 1
-      },
-      {
-        id: 'pizzero_caliente',
+        id: 'pizzero',
         nombre: 'Pizzero',
         configCategories: ['All/Pizzero', 'Pizzero'],
         skuKeywords: ['pizzero'],
         desueradoDiasSugerido: 2
-      },
-      {
-        id: 'mozzarella',
-        nombre: 'Mozzarella',
-        configCategories: ['All / Quesos / Mozzarella'],
-        skuKeywords: ['mozzarella'],
-        desueradoDiasSugerido: 1
-      }
-    ]
-  },
-  {
-    id: 'yogurt',
-    nombre: 'Yogurt',
-    fases: 3,
-    descripcion: 'Base láctea en reposo hasta punto de acidez → separación por sabor con mermeladas → empaque (1 L, 500 mL, 300 mL).',
-    unidadBase: 'lt',
-    subtipos: [
-      {
-        id: 'yogurt_natural',
-        nombre: 'Yogurt Natural',
-        configCategories: ['All / Yogurt / Yogurt Litro', 'All / Yogurt / Yogurt medio', 'All / Yogurt / Yogurt trescientos'],
-        skuKeywords: ['yogurt', 'natural'],
-        permiteSabores: true
-      },
-      {
-        id: 'yogurt_fresa',
-        nombre: 'Yogurt Fresa',
-        configCategories: ['All / Yogurt / Yogurt Litro', 'All / Yogurt / Yogurt medio', 'All / Yogurt / Yogurt trescientos'],
-        skuKeywords: ['yogurt', 'fresa'],
-        permiteSabores: true
-      },
-      {
-        id: 'yogurt_durazno',
-        nombre: 'Yogurt Durazno',
-        configCategories: ['All / Yogurt / Yogurt Litro', 'All / Yogurt / Yogurt medio', 'All / Yogurt / Yogurt trescientos'],
-        skuKeywords: ['yogurt', 'durazno'],
-        permiteSabores: true
-      },
-      {
-        id: 'yogurt_pina_coco',
-        nombre: 'Yogurt Piña-Coco',
-        configCategories: ['All / Yogurt / Yogurt Litro', 'All / Yogurt / Yogurt medio', 'All / Yogurt / Yogurt trescientos'],
-        skuKeywords: ['yogurt', 'pina', 'piña', 'coco'],
-        permiteSabores: true
-      },
-      {
-        id: 'yogurt_zarzamora',
-        nombre: 'Yogurt Zarzamora',
-        configCategories: ['All / Yogurt / Yogurt Litro', 'All / Yogurt / Yogurt medio', 'All / Yogurt / Yogurt trescientos'],
-        skuKeywords: ['yogurt', 'zarzamora'],
-        permiteSabores: true
-      },
-      {
-        id: 'yogurt_mango',
-        nombre: 'Yogurt Mango',
-        configCategories: ['All / Yogurt / Yogurt Litro', 'All / Yogurt / Yogurt medio', 'All / Yogurt / Yogurt trescientos'],
-        skuKeywords: ['yogurt', 'mango'],
-        permiteSabores: true
-      },
-      {
-        id: 'yogurt_otro_sabor',
-        nombre: 'Yogurt Otro Sabor',
-        configCategories: ['All / Yogurt / Yogurt Litro', 'All / Yogurt / Yogurt medio', 'All / Yogurt / Yogurt trescientos'],
-        skuKeywords: ['yogurt'],
-        permiteSabores: true
       }
     ]
   },
   {
     id: 'jocoque',
-    nombre: 'Jocoque',
+    nombre: 'Jocoques',
+    formatoCodigo: 'LT-PRO-07',
     fases: 3,
-    descripcion: 'Base fermentada → separación por tipo (Líquido / Seco) y sabores (Natural, Cebolla, Chipotle) → empaque.',
+    descripcion: 'Base fermentada → Jocoque Líquido, Seco Natural y Seco Saborizado (LT-PRO-07).',
     unidadBase: 'kg',
+    insumosSugeridos: [
+      { nombre: 'Leche en Polvo', origenDefault: 'SEJUMA / TAASA' },
+      { nombre: 'CULTIVO LRB DE 5D', origenDefault: 'RAFF' },
+      { nombre: 'CULTIVO MOS062E', origenDefault: 'RAFF' },
+      { nombre: 'CULTIVO MWO32N', origenDefault: 'RAFF' },
+      { nombre: 'Sal Refinada', origenDefault: 'TASSA' },
+      { nombre: 'Antiespumante MAL C 5003', origenDefault: 'RAFF' },
+      { nombre: 'Sorbato', origenDefault: 'TASSA' },
+      { nombre: 'Natamicina', origenDefault: 'TASSA' }
+    ],
     subtipos: [
       {
         id: 'jocoque_liquido',
-        nombre: 'Jocoque Líquido',
+        nombre: 'Jocoque Líquido Natural',
         configCategories: ['Jocoque', 'All / Jocoque / Jocoque litro', 'All / Jocoque / Jocoque medio'],
         skuKeywords: ['jocoque', 'liquido', 'líquido'],
         permiteSabores: true
@@ -276,7 +249,7 @@ export const PIPELINE_FAMILIES: FamilyDefinition[] = [
       },
       {
         id: 'jocoque_seco_sabor',
-        nombre: 'Jocoque Seco Saborizado (Chipotle / Cebolla / Otro)',
+        nombre: 'Jocoque Seco Saborizado (Chipotle / Habanero / Cebollín / Hierbas)',
         configCategories: ['Jocoque', 'All / Jocoque / Jocoque medio', 'All / Jocoque / Jocoque cuarto'],
         skuKeywords: ['jocoque'],
         desueradoDiasSugerido: 2,
@@ -285,11 +258,46 @@ export const PIPELINE_FAMILIES: FamilyDefinition[] = [
     ]
   },
   {
+    id: 'crema',
+    nombre: 'Crema',
+    formatoCodigo: 'LT-PRO-02',
+    fases: 3,
+    descripcion: 'Crema Natural y Crema Bolsa a partir de Crema Natural de Descremado (LT-PRO-01) o compra (LT-PRO-02).',
+    unidadBase: 'kg',
+    requiereDescremadoOpcional: true,
+    insumosSugeridos: [
+      { nombre: 'Sabino', origenDefault: 'Proveedor grasa' },
+      { nombre: 'Dióxido', origenDefault: 'TASSA' },
+      { nombre: 'Sorbato', origenDefault: 'TASSA' }
+    ],
+    subtipos: [
+      {
+        id: 'crema_natural',
+        nombre: 'Crema Natural',
+        configCategories: ['All / Crema', 'Crema Natural'],
+        skuKeywords: ['crema natural']
+      },
+      {
+        id: 'crema_bolsa',
+        nombre: 'Crema Bolsa / Especial',
+        configCategories: ['All / Crema', 'Crema bolsa'],
+        skuKeywords: ['crema bolsa', 'crema especial']
+      }
+    ]
+  },
+  {
     id: 'mantequilla',
     nombre: 'Mantequilla',
+    formatoCodigo: 'LT-PRO-08',
     fases: 3,
-    descripcion: 'Base de crema/batido → diferenciación (Con sal / Sin sal) → empaque.',
+    descripcion: 'Batido de crema natural (LT-PRO-01) → Mantequilla Con Sal y Sin Sal (LT-PRO-08).',
     unidadBase: 'kg',
+    requiereDescremadoOpcional: true,
+    insumosSugeridos: [
+      { nombre: 'Color', origenDefault: 'General' },
+      { nombre: 'Sal Refinada', origenDefault: 'TASSA' },
+      { nombre: 'Sorbato', origenDefault: 'TASSA' }
+    ],
     subtipos: [
       {
         id: 'mantequilla_con_sal',
@@ -304,6 +312,57 @@ export const PIPELINE_FAMILIES: FamilyDefinition[] = [
         skuKeywords: ['mantequilla']
       }
     ]
+  },
+  {
+    id: 'yogurt',
+    nombre: 'Yogurt',
+    formatoCodigo: 'LT-PRO-04',
+    fases: 3,
+    descripcion: 'Base fermentada → 19 sabores con mermeladas con lote de origen → empaque 1 L, ½ L, ¼ L, 4 L (LT-PRO-04).',
+    unidadBase: 'lt',
+    insumosSugeridos: [
+      { nombre: 'Leche en Polvo', origenDefault: 'SEJUMA / TAASA' },
+      { nombre: 'Azucar', origenDefault: 'Proveedor azúcar' },
+      { nombre: 'Mix Yog', origenDefault: 'TASSA / RAFF' },
+      { nombre: 'TSC-Emulsivo TASA', origenDefault: 'TASSA' },
+      { nombre: 'CULTIVO Y450B', origenDefault: 'RAFF' },
+      { nombre: 'Sorbato', origenDefault: 'TASSA' },
+      { nombre: 'Natamicina', origenDefault: 'TASSA' }
+    ],
+    subtipos: [
+      { id: 'yogurt_natural', nombre: 'Yogurt Natural', configCategories: ['All / Yogurt / Yogurt Litro', 'All / Yogurt / Yogurt medio', 'All / Yogurt / Yogurt trescientos'], skuKeywords: ['yogurt', 'natural'], permiteSabores: true },
+      { id: 'yogurt_fresa', nombre: 'Yogurt Fresa', configCategories: ['All / Yogurt / Yogurt Litro', 'All / Yogurt / Yogurt medio', 'All / Yogurt / Yogurt trescientos'], skuKeywords: ['yogurt', 'fresa'], permiteSabores: true },
+      { id: 'yogurt_durazno', nombre: 'Yogurt Durazno', configCategories: ['All / Yogurt / Yogurt Litro', 'All / Yogurt / Yogurt medio', 'All / Yogurt / Yogurt trescientos'], skuKeywords: ['yogurt', 'durazno'], permiteSabores: true },
+      { id: 'yogurt_pina_coco', nombre: 'Yogurt Piña-Coco', configCategories: ['All / Yogurt / Yogurt Litro', 'All / Yogurt / Yogurt medio', 'All / Yogurt / Yogurt trescientos'], skuKeywords: ['yogurt', 'pina', 'piña', 'coco'], permiteSabores: true },
+      { id: 'yogurt_nuez', nombre: 'Yogurt Nuez', configCategories: ['All / Yogurt / Yogurt Litro', 'All / Yogurt / Yogurt medio', 'All / Yogurt / Yogurt trescientos'], skuKeywords: ['yogurt', 'nuez'], permiteSabores: true },
+      { id: 'yogurt_mango', nombre: 'Yogurt Mango', configCategories: ['All / Yogurt / Yogurt Litro', 'All / Yogurt / Yogurt medio', 'All / Yogurt / Yogurt trescientos'], skuKeywords: ['yogurt', 'mango'], permiteSabores: true },
+      { id: 'yogurt_guayaba', nombre: 'Yogurt Guayaba', configCategories: ['All / Yogurt / Yogurt Litro', 'All / Yogurt / Yogurt medio', 'All / Yogurt / Yogurt trescientos'], skuKeywords: ['yogurt', 'guayaba'], permiteSabores: true },
+      { id: 'yogurt_manzana', nombre: 'Yogurt Manzana', configCategories: ['All / Yogurt / Yogurt Litro', 'All / Yogurt / Yogurt medio', 'All / Yogurt / Yogurt trescientos'], skuKeywords: ['yogurt', 'manzana'], permiteSabores: true },
+      { id: 'yogurt_zarzamora', nombre: 'Yogurt Zarzamora', configCategories: ['All / Yogurt / Yogurt Litro', 'All / Yogurt / Yogurt medio', 'All / Yogurt / Yogurt trescientos'], skuKeywords: ['yogurt', 'zarzamora'], permiteSabores: true },
+      { id: 'yogurt_arandano', nombre: 'Yogurt Arándano', configCategories: ['All / Yogurt / Yogurt Litro', 'All / Yogurt / Yogurt medio', 'All / Yogurt / Yogurt trescientos'], skuKeywords: ['yogurt', 'arandano', 'arándano'], permiteSabores: true },
+      { id: 'yogurt_cafe', nombre: 'Yogurt Café / Capuchino', configCategories: ['All / Yogurt / Yogurt Litro', 'All / Yogurt / Yogurt medio', 'All / Yogurt / Yogurt trescientos'], skuKeywords: ['yogurt', 'cafe', 'café'], permiteSabores: true },
+      { id: 'yogurt_maracuya', nombre: 'Yogurt Maracuyá', configCategories: ['All / Yogurt / Yogurt Litro', 'All / Yogurt / Yogurt medio', 'All / Yogurt / Yogurt trescientos'], skuKeywords: ['yogurt', 'maracuya', 'maracuyá'], permiteSabores: true },
+      { id: 'yogurt_frutos_rojos', nombre: 'Yogurt Frutos Rojos', configCategories: ['All / Yogurt / Yogurt Litro', 'All / Yogurt / Yogurt medio', 'All / Yogurt / Yogurt trescientos'], skuKeywords: ['yogurt', 'frutos'], permiteSabores: true },
+      { id: 'yogurt_limon', nombre: 'Yogurt Limón', configCategories: ['All / Yogurt / Yogurt Litro', 'All / Yogurt / Yogurt medio', 'All / Yogurt / Yogurt trescientos'], skuKeywords: ['yogurt', 'limon', 'limón'], permiteSabores: true },
+      { id: 'yogurt_naranja', nombre: 'Yogurt Naranja / Mandarina', configCategories: ['All / Yogurt / Yogurt Litro', 'All / Yogurt / Yogurt medio', 'All / Yogurt / Yogurt trescientos'], skuKeywords: ['yogurt', 'naranja'], permiteSabores: true },
+      { id: 'yogurt_ciruela', nombre: 'Yogurt Ciruela Pasa', configCategories: ['All / Yogurt / Yogurt Litro', 'All / Yogurt / Yogurt medio', 'All / Yogurt / Yogurt trescientos'], skuKeywords: ['yogurt', 'ciruela'], permiteSabores: true },
+      { id: 'yogurt_guanabana', nombre: 'Yogurt Guanábana', configCategories: ['All / Yogurt / Yogurt Litro', 'All / Yogurt / Yogurt medio', 'All / Yogurt / Yogurt trescientos'], skuKeywords: ['yogurt', 'guanabana', 'guanábana'], permiteSabores: true },
+      { id: 'yogurt_coco', nombre: 'Yogurt Coco', configCategories: ['All / Yogurt / Yogurt Litro', 'All / Yogurt / Yogurt medio', 'All / Yogurt / Yogurt trescientos'], skuKeywords: ['yogurt', 'coco'], permiteSabores: true },
+      { id: 'yogurt_otro_sabor', nombre: 'Yogurt Sin Azúcar / Griego / Otro', configCategories: ['All / Yogurt / Yogurt Litro', 'All / Yogurt / Yogurt medio', 'All / Yogurt / Yogurt trescientos'], skuKeywords: ['yogurt'], permiteSabores: true }
+    ]
+  },
+  {
+    id: 'descremado',
+    nombre: 'Descremado y Pasteurizado',
+    formatoCodigo: 'LT-PRO-01',
+    fases: 4,
+    descripcion: 'Leche entera (Recepción o Termo) → Leche Descremada (para Fundidos/Mozzarella) + Crema Natural (para Crema/Mantequilla).',
+    unidadBase: 'lt',
+    subtipos: [
+      { id: 'crema_natural', nombre: 'Crema Natural', configCategories: ['All / Crema', 'Crema Natural'], skuKeywords: ['crema natural'] },
+      { id: 'crema_bolsa', nombre: 'Crema Bolsa / Especial', configCategories: ['All / Crema', 'Crema bolsa'], skuKeywords: ['crema bolsa', 'crema especial'] },
+      { id: 'mozzarella', nombre: 'Mozzarella (vía Fundidos)', configCategories: ['All / Quesos / Mozzarella'], skuKeywords: ['mozzarella'], desueradoDiasSugerido: 1 }
+    ]
   }
 ];
 
@@ -312,6 +371,18 @@ export interface PipelineInsumoRecord {
   cantidad: number;
   costoUnitario: number;
   costoTotal: number;
+  loteOrigen?: string;
+  origen?: string;
+}
+
+export interface MilkPlatformTests {
+  tempC?: number;
+  alcohol72?: 'Negativo' | 'Positivo' | string;
+  acidezD?: number;
+  densidad?: number;
+  grasaPct?: number;
+  antibioticos?: 'Negativo' | 'Positivo' | string;
+  dictamen?: 'Aceptado' | 'Rechazado' | string;
 }
 
 export interface PipelineLot {
@@ -346,6 +417,11 @@ export interface PipelineLot {
   cantidadInicial: number;
   saldoDisponible: number;
 
+  // Campos exclusivos de Fase 0 Recepción de Leche Cruda / Termo (LT-REC-03)
+  destinoLeche?: 'termo' | 'pasteurizado' | 'directo_tina';
+  termoNumero?: string;
+  pruebasPlataforma?: MilkPlatformTests;
+
   // Campos exclusivos de Fase Descremado (2 saldos independientes)
   lecheEnteraLitros?: number;
   lecheDescremadaLitros?: number;
@@ -354,6 +430,8 @@ export interface PipelineLot {
   saldoCremaNaturalKg?: number;
   termoInicial?: number;
   termoCierre?: number;
+  termoLotId?: string;
+  termoLote?: string;
 
   // Rendimientos, reposo y desuerado (1–3 días)
   sueroObtenido?: number;
@@ -487,8 +565,127 @@ function computeDaysSince(fechaStr: string): number {
   return Math.max(0, Math.floor((Date.now() - d.getTime()) / (1000 * 60 * 60 * 24)));
 }
 
+function validateInsumosLoteOrigen(
+  insumos?: { nombre: string; cantidad: number; loteOrigen?: string; origen?: string }[]
+): string | null {
+  for (const ins of insumos || []) {
+    const cant = Number(ins.cantidad) || 0;
+    const nombre = (ins.nombre || '').trim();
+    if (!nombre || cant <= 0) continue;
+    if (!String(ins.loteOrigen || '').trim()) {
+      return `Trazabilidad obligatoria: falta el "Lote de Origen" para el insumo "${nombre}".`;
+    }
+  }
+  return null;
+}
+
 // =========================================================================
-// FASE 1 (Solo rama Descremado): Leche Entera -> Leche Descremada + Crema Natural
+// FASE 0 (LT-REC-03): RECEPCIÓN DE LECHE CRUDA Y ALMACENAMIENTO EN TERMO
+// IMPORTANTE: NO registra gasto en production_store.json ni Hoja Producción.
+// El gasto de la leche se carga UNA SOLA VEZ al consumirse en Descremado o Base
+// (sea el mismo día o al día siguiente desde el Termo), evitando duplicar gastos.
+// =========================================================================
+export async function createPipelineRecepcionLeche(data: {
+  fecha: string;
+  hora?: string;
+  rancho?: string;
+  operador?: string;
+  loteOrigen?: string;
+  litrosRecibidos: number;
+  destino?: 'termo' | 'pasteurizado' | 'directo_tina';
+  termoNumero?: string;
+  pruebasPlataforma?: MilkPlatformTests;
+  notas?: string;
+}): Promise<{ success: boolean; message: string; lot?: PipelineLot }> {
+  const litrosRecibidos = Number(data.litrosRecibidos) || 0;
+  if (litrosRecibidos <= 0) {
+    return { success: false, message: 'Captura los litros recibidos de leche cruda (> 0).' };
+  }
+
+  const dictamen = data.pruebasPlataforma?.dictamen || 'Aceptado';
+  if (dictamen === 'Rechazado') {
+    return {
+      success: false,
+      message: 'Leche rechazada en plataforma (no se ingresa a Termo ni a Producción). Registra la incidencia en LT-REC-03.'
+    };
+  }
+
+  const lots = loadPipelineLots();
+  const mapaCostos = getIngredientCostMap();
+  const costoUnitarioLeche = lookupCost(mapaCostos, 'Leche entera') || lookupCost(mapaCostos, 'Leche pipa') || 0;
+
+  const rancho = (data.rancho || 'Rancho La Estrella').trim() || 'Rancho La Estrella';
+  const lote = (data.loteOrigen || '').trim() || generatePipelineLotCode('LEC', data.fecha, lots);
+  const id = `pipe_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+  const destino: 'termo' | 'pasteurizado' | 'directo_tina' = data.destino || 'termo';
+  const termoNumero = (data.termoNumero || (destino === 'termo' ? 'Termo 1' : '')).trim();
+
+  const newLot: PipelineLot = {
+    id,
+    lote,
+    fase: 'recepcion_leche',
+    familia: 'recepcion_leche',
+    familiaNombre: 'Recepción Leche / Termo',
+    subtipo: destino,
+    subtipoNombre:
+      destino === 'termo'
+        ? `Almacenada en ${termoNumero || 'Termo'} (uso hoy o día sig.)`
+        : destino === 'pasteurizado'
+        ? 'Directo a Pasteurizado / Descremado'
+        : 'Directo a Tina de Producción',
+    categoria: 'Recepción Leche',
+    applicableCategories: [],
+    rootLotId: id,
+    rootLote: lote,
+    fecha: data.fecha,
+    fechaCaptura: new Date().toISOString(),
+    operador: data.operador || 'Operador Plataforma',
+    rancho,
+    horaInicio: data.hora || '',
+    unidad: 'lt',
+    cantidadInicial: litrosRecibidos,
+    saldoDisponible: litrosRecibidos,
+    lecheEnteraLitros: litrosRecibidos,
+    destinoLeche: destino,
+    termoNumero,
+    pruebasPlataforma: {
+      tempC: data.pruebasPlataforma?.tempC,
+      alcohol72: data.pruebasPlataforma?.alcohol72 || 'Negativo',
+      acidezD: data.pruebasPlataforma?.acidezD,
+      densidad: data.pruebasPlataforma?.densidad,
+      grasaPct: data.pruebasPlataforma?.grasaPct,
+      antibioticos: data.pruebasPlataforma?.antibioticos || 'Negativo',
+      dictamen: 'Aceptado'
+    },
+    costoTotal: litrosRecibidos * costoUnitarioLeche,
+    costoUnitario: costoUnitarioLeche,
+    ajusteCrema: 0,
+    registrosInsumos: [
+      {
+        nombre: 'Leche cruda recibida',
+        cantidad: litrosRecibidos,
+        costoUnitario: costoUnitarioLeche,
+        costoTotal: litrosRecibidos * costoUnitarioLeche,
+        loteOrigen: lote,
+        origen: rancho
+      }
+    ],
+    estatus: 'abierto',
+    notas: data.notas || ''
+  };
+
+  lots.unshift(newLot);
+  savePipelineLots(lots);
+
+  return {
+    success: true,
+    message: `✅ Recepción de leche ${lote} registrada (${litrosRecibidos} L · ${rancho} → ${destino === 'termo' ? termoNumero || 'Termo' : destino}). Saldo disponible en Termo sin duplicar gasto.`,
+    lot: newLot
+  };
+}
+
+// =========================================================================
+// FASE 1 (Solo rama Descremado): Leche Entera (o Termo) -> Leche Descremada + Crema Natural
 // =========================================================================
 export async function createPipelineDescremado(data: {
   fecha: string;
@@ -496,12 +693,14 @@ export async function createPipelineDescremado(data: {
   operador?: string;
   horaInicio?: string;
   horaFin?: string;
+  termoLotId?: string;
+  loteOrigenLeche?: string;
   lecheEnteraLitros: number;
   lecheDescremadaLitros: number;
   cremaNaturalKg: number;
   termoInicial?: number;
   termoCierre?: number;
-  insumos?: { nombre: string; cantidad: number }[];
+  insumos?: { nombre: string; cantidad: number; loteOrigen?: string; origen?: string }[];
   notas?: string;
 }): Promise<{ success: boolean; message: string; lot?: PipelineLot }> {
   const lecheEnteraLitros = Number(data.lecheEnteraLitros) || 0;
@@ -512,17 +711,60 @@ export async function createPipelineDescremado(data: {
     return { success: false, message: 'Captura los litros de leche entera a descremar.' };
   }
 
+  const insErr = validateInsumosLoteOrigen(data.insumos);
+  if (insErr) return { success: false, message: insErr };
+
   const lots = loadPipelineLots();
+  let termoLot: PipelineLot | undefined;
+  let rancho = (data.rancho || 'Rancho La Estrella').trim() || 'Rancho La Estrella';
+  let loteOrigenLeche = String(data.loteOrigenLeche || '').trim();
+
+  if (data.termoLotId) {
+    termoLot = lots.find(
+      (l) => (l.id === data.termoLotId || l.lote === data.termoLotId) && l.fase === 'recepcion_leche'
+    );
+    if (!termoLot) {
+      return { success: false, message: 'No se encontró el lote de leche en Termo seleccionado.' };
+    }
+    if (lecheEnteraLitros > (termoLot.saldoDisponible || 0) + 1) {
+      return {
+        success: false,
+        message: `Saldo insuficiente en Termo ${termoLot.lote}: disponible ${termoLot.saldoDisponible} L, solicitado ${lecheEnteraLitros} L.`
+      };
+    }
+    rancho = termoLot.rancho || rancho;
+    loteOrigenLeche = termoLot.lote;
+  } else if (!loteOrigenLeche) {
+    return {
+      success: false,
+      message: 'Trazabilidad obligatoria: selecciona un lote de Leche en Termo (LT-REC-03) o captura el "Lote de Origen de la Leche".'
+    };
+  }
+
   const mapaCostos = getIngredientCostMap();
-  const costoLecheEntera = lookupCost(mapaCostos, 'Leche entera') || lookupCost(mapaCostos, 'Leche pipa') || 0;
+  const costoLecheEntera =
+    (termoLot && termoLot.costoUnitario > 0 ? termoLot.costoUnitario : 0) ||
+    lookupCost(mapaCostos, 'Leche entera') ||
+    lookupCost(mapaCostos, 'Leche pipa') ||
+    0;
   const costoCremaNatural = lookupCost(mapaCostos, 'Crema natural') || lookupCost(mapaCostos, 'Crema natural compra') || 55;
+
+  // Descontar saldo del Termo si proviene de Fase 0 (el costo se carga UNA SOLA VEZ aquí)
+  if (termoLot) {
+    termoLot.saldoDisponible = Math.max(0, Number(((termoLot.saldoDisponible || 0) - lecheEnteraLitros).toFixed(2)));
+    if (termoLot.saldoDisponible <= 0.5) {
+      termoLot.estatus = 'agotado';
+    }
+  }
 
   const registrosInsumos: PipelineInsumoRecord[] = [
     {
-      nombre: 'Leche entera',
+      nombre: termoLot ? 'Leche entera (Termo)' : 'Leche entera',
       cantidad: lecheEnteraLitros,
       costoUnitario: costoLecheEntera,
-      costoTotal: lecheEnteraLitros * costoLecheEntera
+      costoTotal: lecheEnteraLitros * costoLecheEntera,
+      loteOrigen: loteOrigenLeche,
+      origen: rancho
     }
   ];
 
@@ -533,10 +775,17 @@ export async function createPipelineDescremado(data: {
     const cu = lookupCost(mapaCostos, ins.nombre);
     const ct = cant * cu;
     costoTotal += ct;
-    registrosInsumos.push({ nombre: ins.nombre.trim(), cantidad: cant, costoUnitario: cu, costoTotal: ct });
+    registrosInsumos.push({
+      nombre: ins.nombre.trim(),
+      cantidad: cant,
+      costoUnitario: cu,
+      costoTotal: ct,
+      loteOrigen: String(ins.loteOrigen || '').trim(),
+      origen: (ins.origen || '').trim() || undefined
+    });
   }
 
-  // Ajuste de crema idéntico a la fórmula vigente de planta
+  // Ajuste de crema idéntico a la fórmula vigente de planta (SIN MODIFICAR FÓRMULAS)
   const ajusteCrema = cremaNaturalKg * costoCremaNatural;
   // El costo neto de la leche descremada descuenta el valor de la crema natural recuperada
   const costoNetoDescremada = Math.max(0, costoTotal - ajusteCrema);
@@ -544,20 +793,23 @@ export async function createPipelineDescremado(data: {
 
   const lote = generatePipelineLotCode('DESC', data.fecha, lots);
   const id = `pipe_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
-  const rancho = (data.rancho || 'Rancho La Estrella').trim() || 'Rancho La Estrella';
 
   const newLot: PipelineLot = {
     id,
     lote,
     fase: 'descremado',
     familia: 'descremado',
-    familiaNombre: 'Descremado',
+    familiaNombre: 'Descremado y Pasteurizado',
     subtipo: 'descremado_base',
     subtipoNombre: 'Leche Descremada + Crema Natural',
     categoria: 'Descremado',
-    applicableCategories: ['All / Crema', 'Crema Natural', 'Crema bolsa', 'All / Quesos / Mozzarella'],
-    rootLotId: id,
-    rootLote: lote,
+    applicableCategories: ['All / Crema', 'Crema Natural', 'Crema bolsa', 'All / Quesos / Mozzarella', 'Mantequilla'],
+    parentLotId: termoLot?.id,
+    parentLote: termoLot?.lote,
+    rootLotId: termoLot?.rootLotId || id,
+    rootLote: termoLot?.rootLote || lote,
+    termoLotId: termoLot?.id,
+    termoLote: termoLot?.lote,
     fecha: data.fecha,
     fechaCaptura: new Date().toISOString(),
     operador: data.operador || 'Operador Planta',
@@ -585,7 +837,7 @@ export async function createPipelineDescremado(data: {
   lots.unshift(newLot);
   savePipelineLots(lots);
 
-  // Registrar en production_store.json para visibilidad de insumos y KPIs
+  // Registrar en production_store.json para visibilidad de insumos y KPIs (costo único, sin duplicar Termo)
   const prods = loadLocalProduction();
   prods.unshift({
     id: newLot.id,
@@ -607,13 +859,15 @@ export async function createPipelineDescremado(data: {
 
   return {
     success: true,
-    message: `✅ Lote de Descremado ${lote} registrado (${lecheDescremadaLitros} L descremada + ${cremaNaturalKg} kg crema natural).`,
+    message: `✅ Lote de Descremado ${lote} registrado (${lecheDescremadaLitros} L descremada + ${cremaNaturalKg} kg crema natural${termoLot ? ` · desde Termo ${termoLot.lote} sin duplicar gasto` : ''}).`,
     lot: newLot
   };
 }
 
 // =========================================================================
-// FASE BASE (Fase 1 para Fríos/Calientes/Yogurt/Jocoque/Mantequilla; Fase 2 para Crema/Mozzarella desde Descremado)
+// FASE BASE (7 Líneas: Calientes, Fríos, Fundidos, Jocoques, Crema, Mantequilla, Yogurt)
+// Soporta leche directa del día, leche almacenada en Termo (día ant. sin duplicar gasto),
+// o herencia desde Descremado (LT-PRO-01).
 // =========================================================================
 export async function createPipelineBase(data: {
   fecha: string;
@@ -625,12 +879,15 @@ export async function createPipelineBase(data: {
   parentLotId?: string;
   ramaDescremado?: 'crema' | 'leche_descremada';
   cantidadConsumidaPadre?: number; // Litros descremada o Kg crema tomados del lote DESC
+  termoLotId?: string;
+  litrosConsumidosTermo?: number;
+  loteOrigenLeche?: string;
   lecheEnteraLitros?: number;
   cantidadObtenida: number; // Kg pasta o Litros base Yogurt
   sueroObtenido?: number;
   merma?: number;
   acidezNota?: string;
-  insumos: { nombre: string; cantidad: number }[];
+  insumos: { nombre: string; cantidad: number; loteOrigen?: string; origen?: string }[];
   notas?: string;
 }): Promise<{ success: boolean; message: string; lot?: PipelineLot }> {
   const familyDef = PIPELINE_FAMILIES.find((f) => f.id === data.familia);
@@ -643,16 +900,21 @@ export async function createPipelineBase(data: {
     return { success: false, message: 'Captura la cantidad obtenida (kg o litros) de la fase base.' };
   }
 
+  const insErr = validateInsumosLoteOrigen(data.insumos);
+  if (insErr) return { success: false, message: insErr };
+
   const lots = loadPipelineLots();
   const mapaCostos = getIngredientCostMap();
 
   let parentLot: PipelineLot | undefined;
+  let termoLot: PipelineLot | undefined;
   let rancho = (data.rancho || 'Rancho La Estrella').trim() || 'Rancho La Estrella';
   let rootLotId = '';
   let rootLote = '';
   let costoTotal = 0;
   let ajusteCrema = 0;
   let loteCremaAsociado: string | undefined;
+  let lecheUsadaTotal = 0;
   const registrosInsumos: PipelineInsumoRecord[] = [];
 
   // 1. Si proviene de un lote de Descremado (Fase 1)
@@ -667,10 +929,14 @@ export async function createPipelineBase(data: {
     loteCremaAsociado = parentLot.lote;
 
     const cantPadre = Number(data.cantidadConsumidaPadre) || 0;
-    const rama = data.ramaDescremado || (data.familia === 'descremado' ? 'crema' : 'leche_descremada');
+    const rama =
+      data.ramaDescremado ||
+      (data.familia === 'crema' || data.familia === 'mantequilla' || data.familia === 'descremado'
+        ? 'crema'
+        : 'leche_descremada');
 
     if (rama === 'crema') {
-      // Rama Crema: hereda exactamente el ajusteCrema proporcional de la crema natural recuperada
+      // Rama Crema / Mantequilla: hereda exactamente el ajusteCrema proporcional de la crema natural recuperada
       const dispCrema = Number(parentLot.saldoCremaNaturalKg) || 0;
       const usarKg = cantPadre > 0 ? Math.min(cantPadre, dispCrema || cantPadre) : dispCrema;
       const ratio = (parentLot.cremaNaturalKg || 0) > 0 ? usarKg / parentLot.cremaNaturalKg! : 1;
@@ -681,13 +947,30 @@ export async function createPipelineBase(data: {
       ajusteCrema = costoCremaBase;
       costoTotal += costoCremaBase;
       parentLot.saldoCremaNaturalKg = Math.max(0, Number((dispCrema - usarKg).toFixed(2)));
+      registrosInsumos.push({
+        nombre: 'Crema natural (Descremado)',
+        cantidad: usarKg,
+        costoUnitario: usarKg > 0 ? costoCremaBase / usarKg : 0,
+        costoTotal: costoCremaBase,
+        loteOrigen: parentLot.lote,
+        origen: rancho
+      });
     } else {
-      // Rama Leche Descremada (ej. Mozzarella en Calientes): hereda el costo neto ya con ajusteCrema descontado!
+      // Rama Leche Descremada (ej. Mozzarella / Fundidos): hereda el costo neto ya con ajusteCrema descontado!
       const dispLts = Number(parentLot.saldoLecheDescremadaLts) || 0;
       const usarLts = cantPadre > 0 ? Math.min(cantPadre, dispLts || cantPadre) : dispLts;
       const costoLecheNeto = usarLts * (parentLot.costoUnitario || 0);
       costoTotal += costoLecheNeto;
+      lecheUsadaTotal += usarLts;
       parentLot.saldoLecheDescremadaLts = Math.max(0, Number((dispLts - usarLts).toFixed(2)));
+      registrosInsumos.push({
+        nombre: 'Leche descremada (Descremado)',
+        cantidad: usarLts,
+        costoUnitario: parentLot.costoUnitario || 0,
+        costoTotal: costoLecheNeto,
+        loteOrigen: parentLot.lote,
+        origen: rancho
+      });
     }
 
     parentLot.saldoDisponible = Number(((parentLot.saldoLecheDescremadaLts || 0) + (parentLot.saldoCremaNaturalKg || 0)).toFixed(2));
@@ -696,22 +979,78 @@ export async function createPipelineBase(data: {
     }
   }
 
-  // 2. Leche entera directa (para Fríos, Calientes directos, Yogurt, Jocoque, Mantequilla)
-  const lecheEnteraLitros = Number(data.lecheEnteraLitros) || 0;
-  if (lecheEnteraLitros > 0) {
-    const cuLeche = lookupCost(mapaCostos, 'Leche entera') || lookupCost(mapaCostos, 'Leche pipa') || 0;
-    const ctLeche = lecheEnteraLitros * cuLeche;
+  // 2A. Si utiliza leche almacenada en Termo (Fase 0 — uso mismo día o día siguiente SIN duplicar gasto)
+  const litrosTermo = Number(data.litrosConsumidosTermo) || 0;
+  if (data.termoLotId && litrosTermo > 0) {
+    termoLot = lots.find(
+      (l) => (l.id === data.termoLotId || l.lote === data.termoLotId) && l.fase === 'recepcion_leche'
+    );
+    if (!termoLot) {
+      return { success: false, message: 'No se encontró el lote de leche en Termo seleccionado.' };
+    }
+    if (litrosTermo > (termoLot.saldoDisponible || 0) + 1) {
+      return {
+        success: false,
+        message: `Saldo insuficiente en Termo ${termoLot.lote}: disponible ${termoLot.saldoDisponible} L, solicitado ${litrosTermo} L.`
+      };
+    }
+
+    const cuLeche =
+      (termoLot.costoUnitario > 0 ? termoLot.costoUnitario : 0) ||
+      lookupCost(mapaCostos, 'Leche entera') ||
+      lookupCost(mapaCostos, 'Leche pipa') ||
+      0;
+    const ctLeche = litrosTermo * cuLeche;
     costoTotal += ctLeche;
+    lecheUsadaTotal += litrosTermo;
+    rancho = termoLot.rancho || rancho;
+    if (!rootLotId) {
+      rootLotId = termoLot.rootLotId;
+      rootLote = termoLot.rootLote;
+    }
+
+    termoLot.saldoDisponible = Math.max(0, Number(((termoLot.saldoDisponible || 0) - litrosTermo).toFixed(2)));
+    if (termoLot.saldoDisponible <= 0.5) {
+      termoLot.estatus = 'agotado';
+    }
+
     registrosInsumos.push({
-      nombre: 'Leche entera',
-      cantidad: lecheEnteraLitros,
+      nombre: 'Leche entera (Termo)',
+      cantidad: litrosTermo,
       costoUnitario: cuLeche,
-      costoTotal: ctLeche
+      costoTotal: ctLeche,
+      loteOrigen: termoLot.lote,
+      origen: rancho
     });
+  } else {
+    // 2B. Leche entera directa del día (solo si NO se usó Termo — previene duplicar gasto)
+    const lecheEnteraLitros = Number(data.lecheEnteraLitros) || 0;
+    if (lecheEnteraLitros > 0) {
+      const loteOrigenLeche = String(data.loteOrigenLeche || '').trim();
+      if (!loteOrigenLeche) {
+        return {
+          success: false,
+          message: 'Trazabilidad obligatoria: selecciona un Termo (LT-REC-03) o captura el "Lote de Origen de la Leche" directa.'
+        };
+      }
+      const cuLeche = lookupCost(mapaCostos, 'Leche entera') || lookupCost(mapaCostos, 'Leche pipa') || 0;
+      const ctLeche = lecheEnteraLitros * cuLeche;
+      costoTotal += ctLeche;
+      lecheUsadaTotal += lecheEnteraLitros;
+      registrosInsumos.push({
+        nombre: 'Leche entera',
+        cantidad: lecheEnteraLitros,
+        costoUnitario: cuLeche,
+        costoTotal: ctLeche,
+        loteOrigen: loteOrigenLeche,
+        origen: rancho
+      });
+    }
   }
 
   // 3. Insumos de formulación de la Fase Base (preservando exactamente las reglas de All / Crema)
-  const isCremaBranch = data.ramaDescremado === 'crema' || data.familia === 'descremado';
+  const isCremaBranch =
+    data.ramaDescremado === 'crema' || data.familia === 'crema' || data.familia === 'descremado';
   for (const ins of (data.insumos || [])) {
     const nombre = (ins.nombre || '').trim();
     const cant = Number(ins.cantidad) || 0;
@@ -719,23 +1058,28 @@ export async function createPipelineBase(data: {
     const low = nombre.toLowerCase();
     const cu = lookupCost(mapaCostos, nombre);
     const ct = cant * cu;
+    const loteOrigen = String(ins.loteOrigen || '').trim();
+    const origen = (ins.origen || '').trim() || undefined;
 
     // En la rama Crema, no volver a sumar costo de leche o crema natural porque ya viene en ajusteCrema
     const esLacteoBase = ['leche entera', 'leche pipa', 'leche descremada', 'leche en polvo', 'crema natural'].includes(low);
-    if (isCremaBranch && esLacteoBase) {
-      registrosInsumos.push({ nombre, cantidad: cant, costoUnitario: cu, costoTotal: 0 });
+    if (isCremaBranch && esLacteoBase && parentLot) {
+      registrosInsumos.push({ nombre, cantidad: cant, costoUnitario: cu, costoTotal: 0, loteOrigen, origen });
     } else {
       costoTotal += ct;
-      registrosInsumos.push({ nombre, cantidad: cant, costoUnitario: cu, costoTotal: ct });
+      registrosInsumos.push({ nombre, cantidad: cant, costoUnitario: cu, costoTotal: ct, loteOrigen, origen });
     }
   }
 
   const costoUnitario = cantidadObtenida > 0 ? costoTotal / cantidadObtenida : 0;
 
   const prefixMap: Record<PipelineFamilyId, string> = {
+    recepcion_leche: 'LEC',
     descremado: 'BCREM',
+    crema: 'BCREM',
     frios: 'BFRIO',
     calientes: 'BCALI',
+    fundidos: 'BFUND',
     yogurt: 'BYOGU',
     jocoque: 'BJOCO',
     mantequilla: 'BMANT'
@@ -753,19 +1097,23 @@ export async function createPipelineBase(data: {
     new Set(familyDef.subtipos.flatMap((s) => s.configCategories))
   );
 
+  const effectiveParent = parentLot || termoLot;
+
   const newLot: PipelineLot = {
     id,
     lote,
     fase: 'base',
     familia: data.familia,
-    familiaNombre: isCremaBranch ? 'Crema (desde Descremado)' : familyDef.nombre,
+    familiaNombre: isCremaBranch && parentLot ? 'Crema (desde Descremado)' : familyDef.nombre,
     categoria,
     applicableCategories,
-    parentLotId: parentLot?.id,
-    parentLote: parentLot?.lote,
+    parentLotId: effectiveParent?.id,
+    parentLote: effectiveParent?.lote,
     rootLotId,
     rootLote,
     ramaDescremado: data.ramaDescremado,
+    termoLotId: termoLot?.id,
+    termoLote: termoLot?.lote,
     fecha: data.fecha,
     fechaCaptura: new Date().toISOString(),
     operador: data.operador || 'Operador Planta',
@@ -775,7 +1123,7 @@ export async function createPipelineBase(data: {
     unidad: isCremaBranch ? 'kg' : familyDef.unidadBase,
     cantidadInicial: cantidadObtenida,
     saldoDisponible: cantidadObtenida,
-    lecheEnteraLitros: lecheEnteraLitros || undefined,
+    lecheEnteraLitros: lecheUsadaTotal || undefined,
     sueroObtenido: Number(data.sueroObtenido) || 0,
     merma: Number(data.merma) || 0,
     acidezNota: data.acidezNota || '',
@@ -807,7 +1155,7 @@ export async function createPipelineBase(data: {
     loteCremaAsociado,
     registrosInsumos,
     rancho,
-    lecheLitros: lecheEnteraLitros || Number(data.cantidadConsumidaPadre) || 0,
+    lecheLitros: lecheUsadaTotal || Number(data.cantidadConsumidaPadre) || 0,
     sueroObtenido: newLot.sueroObtenido
   };
   prods.unshift(prodBatch);
@@ -822,12 +1170,12 @@ export async function createPipelineBase(data: {
     Number(costoTotal.toFixed(2)),
     Number(costoUnitario.toFixed(4)),
     ajusteCrema > 0 ? Number(ajusteCrema.toFixed(2)) : '',
-    `Base ${newLot.familiaNombre} | Rancho: ${rancho}${parentLot ? ` | Padre: ${parentLot.lote}` : ''}`
+    `Base ${newLot.familiaNombre} | Rancho: ${rancho}${effectiveParent ? ` | Padre: ${effectiveParent.lote}` : ''}`
   ]]).catch(() => {});
 
   return {
     success: true,
-    message: `✅ Lote Base ${lote} registrado (${cantidadObtenida} ${newLot.unidad} · $${costoUnitario.toFixed(2)}/${newLot.unidad}). Listo para Especialización.`,
+    message: `✅ Lote Base ${lote} registrado (${cantidadObtenida} ${newLot.unidad} · $${costoUnitario.toFixed(2)}/${newLot.unidad}${termoLot ? ` · Termo ${termoLot.lote}` : ''}). Listo para Especialización.`,
     lot: newLot
   };
 }
@@ -843,9 +1191,12 @@ export async function createPipelineEspecializacion(data: {
   operador?: string;
   cantidadAsignada: number; // Kg o Litros tomados del lote Base
   kgObtenidosInicial?: number; // Si difiere de cantidadAsignada (ej. al agregar mermelada o desuerado inicial)
-  insumosAdicionales?: { nombre: string; cantidad: number }[];
+  insumosAdicionales?: { nombre: string; cantidad: number; loteOrigen?: string; origen?: string }[];
   notas?: string;
 }): Promise<{ success: boolean; message: string; lot?: PipelineLot }> {
+  const insErr = validateInsumosLoteOrigen(data.insumosAdicionales);
+  if (insErr) return { success: false, message: insErr };
+
   const lots = loadPipelineLots();
   const parentLot = lots.find((l) => l.id === data.parentLotId || l.lote === data.parentLotId);
   if (!parentLot) {
@@ -878,7 +1229,14 @@ export async function createPipelineEspecializacion(data: {
     const cu = lookupCost(mapaCostos, nombre);
     const ct = cant * cu;
     costoAdicionales += ct;
-    registrosInsumos.push({ nombre, cantidad: cant, costoUnitario: cu, costoTotal: ct });
+    registrosInsumos.push({
+      nombre,
+      cantidad: cant,
+      costoUnitario: cu,
+      costoTotal: ct,
+      loteOrigen: String(ins.loteOrigen || '').trim(),
+      origen: (ins.origen || '').trim() || undefined
+    });
   }
 
   const costoTotal = costoBaseHeredado + costoAdicionales;
@@ -1010,6 +1368,8 @@ export async function createPipelineEmpaque(data: {
     etiqueta?: string;
   }[];
   adicionalesKg?: Record<string, number>;
+  adicionalesLotes?: Record<string, { loteOrigen: string; origen?: string }>;
+  insumosEmpaqueLotes?: { nombre: string; loteOrigen: string; origen?: string; cantidad?: number }[];
   autoSyncOdoo?: boolean;
   dryRunOdoo?: boolean;
   notas?: string;
@@ -1033,6 +1393,46 @@ export async function createPipelineEmpaque(data: {
 
   const mapaCostos = getIngredientCostMap();
   const adicionalesKg = data.adicionalesKg || {};
+  const adicionalesLotes = data.adicionalesLotes || {};
+
+  // Validar Lote de Origen obligatorio para adicionales con kg > 0
+  for (const [adName, kgVal] of Object.entries(adicionalesKg)) {
+    if (Number(kgVal) > 0 && !String(adicionalesLotes[adName]?.loteOrigen || '').trim()) {
+      return {
+        success: false,
+        message: `Trazabilidad obligatoria: falta el "Lote de Origen" del adicional "${adName}".`,
+        aprovechamiento: 0
+      };
+    }
+  }
+
+  const registrosEmpaqueLotes: PipelineInsumoRecord[] = [];
+  for (const [adName, kgVal] of Object.entries(adicionalesKg)) {
+    const qty = Number(kgVal) || 0;
+    if (qty <= 0) continue;
+    const cu = lookupCost(mapaCostos, adName);
+    registrosEmpaqueLotes.push({
+      nombre: adName,
+      cantidad: qty,
+      costoUnitario: cu,
+      costoTotal: qty * cu,
+      loteOrigen: String(adicionalesLotes[adName]?.loteOrigen || '').trim(),
+      origen: adicionalesLotes[adName]?.origen || undefined
+    });
+  }
+  for (const emL of data.insumosEmpaqueLotes || []) {
+    if (!emL.nombre || !String(emL.loteOrigen || '').trim()) continue;
+    const qty = Number(emL.cantidad) || 0;
+    const cu = lookupCost(mapaCostos, emL.nombre);
+    registrosEmpaqueLotes.push({
+      nombre: emL.nombre.trim(),
+      cantidad: qty,
+      costoUnitario: cu,
+      costoTotal: qty * cu,
+      loteOrigen: String(emL.loteOrigen).trim(),
+      origen: emL.origen?.trim() || undefined
+    });
+  }
 
   // 1. Prorrateo exacto de adicionales (fórmula 100% idéntica a createPackagingBatch)
   const totalKgPorAdicional: Record<string, number> = {};
@@ -1176,7 +1576,7 @@ export async function createPipelineEmpaque(data: {
     costoTotal: costoTotalEmpaque,
     costoUnitario: kgCapturados > 0 ? costoTotalEmpaque / kgCapturados : 0,
     ajusteCrema: 0,
-    registrosInsumos: [],
+    registrosInsumos: registrosEmpaqueLotes,
     itemsEmpaque: items,
     adicionalesKg,
     aprovechamientoTotal,
@@ -1303,6 +1703,12 @@ export function getPipelineState() {
     diasReposo: computeDaysSince(l.fecha)
   }));
 
+  const termosAbiertos = lots.filter(
+    (l) => l.fase === 'recepcion_leche' && (l.saldoDisponible || 0) > 0.5
+  );
+  const litrosTermoTotal = Number(
+    termosAbiertos.reduce((sum, t) => sum + (Number(t.saldoDisponible) || 0), 0).toFixed(2)
+  );
   const descremadosAbiertos = lots.filter(
     (l) => l.fase === 'descremado' && ((l.saldoLecheDescremadaLts || 0) > 0.5 || (l.saldoCremaNaturalKg || 0) > 0.5)
   );
@@ -1313,12 +1719,15 @@ export function getPipelineState() {
   return {
     families: PIPELINE_FAMILIES,
     counts: {
+      recepcionLeche: termosAbiertos.length,
+      litrosTermoTotal,
       descremado: descremadosAbiertos.length,
       base: basesAbiertas.length,
       especializacion: especializacionesAbiertas.length,
       empaque: empaquesRecientes.length,
       pendientesOdoo: empaquesRecientes.filter((e) => !e.odooSynced).length
     },
+    termosAbiertos,
     descremadosAbiertos,
     basesAbiertas,
     especializacionesAbiertas,
@@ -1332,24 +1741,36 @@ export function getTraceabilityChain(query: string) {
   const q = (query || '').trim().toLowerCase();
   if (!q) return [];
 
-  // Encontrar todos los lotes que coincidan por código, rancho, subtipo, sabor o SKU empacado
+  // Encontrar todos los lotes que coincidan por código, rancho, subtipo, sabor, SKU empacado O LOTE DE ORIGEN DE INSUMO (Trazabilidad Inversa)
   const matched = lots.filter((l) => {
     if (l.lote.toLowerCase().includes(q)) return true;
     if ((l.rancho || '').toLowerCase().includes(q)) return true;
     if ((l.subtipoNombre || '').toLowerCase().includes(q)) return true;
     if ((l.saborVariante || '').toLowerCase().includes(q)) return true;
     if ((l.familiaNombre || '').toLowerCase().includes(q)) return true;
+    if ((l.termoLote || '').toLowerCase().includes(q)) return true;
     if ((l.itemsEmpaque || []).some((it) => it.producto.toLowerCase().includes(q))) return true;
+    if (
+      (l.registrosInsumos || []).some(
+        (ins) =>
+          (ins.loteOrigen || '').toLowerCase().includes(q) ||
+          (ins.origen || '').toLowerCase().includes(q) ||
+          (ins.nombre || '').toLowerCase().includes(q)
+      )
+    ) {
+      return true;
+    }
     return false;
   });
 
-  // Agrupar por rootLotId para reconstruir árboles completos Padre -> Hijo -> Empaque
+  // Agrupar por rootLotId para reconstruir árboles completos Recepción/Termo -> Descremado -> Base -> Especialización -> Empaque
   const rootIds = Array.from(new Set(matched.map((m) => m.rootLotId)));
   return rootIds.slice(0, 25).map((rootId) => {
     const familyLots = lots.filter((l) => l.rootLotId === rootId);
     const rootLot = familyLots.find((l) => l.id === rootId) || familyLots[familyLots.length - 1];
     return {
       rootLot,
+      recepcionLeche: familyLots.filter((l) => l.fase === 'recepcion_leche'),
       descremado: familyLots.filter((l) => l.fase === 'descremado'),
       bases: familyLots.filter((l) => l.fase === 'base'),
       especializaciones: familyLots.filter((l) => l.fase === 'especializacion'),
@@ -1363,12 +1784,12 @@ export function deletePipelineLot(lotId: string): { success: boolean; message: s
   const target = lots.find((l) => l.id === lotId);
   if (!target) return { success: false, message: 'Lote no encontrado.' };
 
-  const hasChildren = lots.some((l) => l.parentLotId === lotId);
+  const hasChildren = lots.some((l) => l.parentLotId === lotId || l.termoLotId === lotId);
   if (hasChildren) {
     return { success: false, message: 'No se puede eliminar este lote porque ya tiene sub-lotes o empaques hijos derivados.' };
   }
 
-  // Reintegrar saldo al lote padre si existía
+  // Reintegrar saldo al lote padre (o Termo) si existía
   if (target.parentLotId) {
     const parent = lots.find((l) => l.id === target.parentLotId);
     if (parent) {
@@ -1379,11 +1800,14 @@ export function deletePipelineLot(lotId: string): { success: boolean; message: s
           parent.saldoLecheDescremadaLts = Number(((parent.saldoLecheDescremadaLts || 0) + target.cantidadInicial).toFixed(2));
         }
         parent.saldoDisponible = Number(((parent.saldoLecheDescremadaLts || 0) + (parent.saldoCremaNaturalKg || 0)).toFixed(2));
+      } else if (parent.fase === 'recepcion_leche') {
+        const ltsRestore = Number(target.lecheEnteraLitros || target.cantidadInicial || 0);
+        parent.saldoDisponible = Number(((parent.saldoDisponible || 0) + ltsRestore).toFixed(2));
       } else {
         parent.saldoDisponible = Number((parent.saldoDisponible + target.cantidadInicial).toFixed(2));
       }
       if (parent.saldoDisponible > 0.5) {
-        parent.estatus = parent.fase === 'descremado' ? 'abierto' : 'en_reposo';
+        parent.estatus = parent.fase === 'descremado' || parent.fase === 'recepcion_leche' ? 'abierto' : 'en_reposo';
       }
     }
   }
