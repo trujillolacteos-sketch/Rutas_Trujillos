@@ -29,6 +29,7 @@ import RecursosHumanosView from './components/RecursosHumanosView';
 import ChecadasView from './components/ChecadasView';
 import { NominaRecibosView } from './components/NominaRecibosView';
 import FormatosView from './components/FormatosView';
+import RecipeCalculatorView, { CalculatorPrefillPayload } from './components/RecipeCalculatorView';
 import { auth } from './lib/firebase';
 
 
@@ -50,7 +51,8 @@ function App() {
       return { clients: [], visits: [], routes: [], lastSync: null };
     }
   });
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'planner' | 'alerts' | 'clientes' | 'settings' | 'reports' | 'sales_reports' | 'commissions' | 'zones' | 'production' | 'production_lines' | 'purchases' | 'supplies_inventory' | 'production_kpis' | 'production_forecast' | 'estado_resultados' | 'contabilidad' | 'recursos_humanos' | 'checadas' | 'nomina' | 'formatos'>('dashboard');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'planner' | 'alerts' | 'clientes' | 'settings' | 'reports' | 'sales_reports' | 'commissions' | 'zones' | 'production' | 'production_lines' | 'recipe_calculator' | 'purchases' | 'supplies_inventory' | 'production_kpis' | 'production_forecast' | 'estado_resultados' | 'contabilidad' | 'recursos_humanos' | 'checadas' | 'nomina' | 'formatos'>('dashboard');
+  const [calculatorPrefill, setCalculatorPrefill] = useState<CalculatorPrefillPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [isOffline, setIsOffline] = useState(false);
   const [pendingOfflineCount, setPendingOfflineCount] = useState<number>(() => getOfflineQueue().length);
@@ -376,11 +378,12 @@ function App() {
 
   const showProductionLines = !isAuxiliarContable && (canAccessProductionLines || hasExtraMenu('production_lines'));
   const showProduction = !isAuxiliarContable && (canAccessProduction || hasExtraMenu('production'));
+  const showRecipeCalculator = !isAuxiliarContable && (canAccessProduction || hasExtraMenu('recipe_calculator'));
   const showSupplies = !isAuxiliarContable && (canAccessSupplies || hasExtraMenu('supplies_inventory'));
   const showProductionKpis = !isAuxiliarContable && (canAccessProductionKpis || hasExtraMenu('production_kpis'));
   const showPurchases = !isAuxiliarContable && (canAccessPurchases || hasExtraMenu('purchases'));
   const showProductionForecast = !isAuxiliarContable && (canAccessProduction || hasExtraMenu('production_forecast'));
-  const showGroupProduction = showProductionLines || showProduction || showSupplies || showProductionKpis || showPurchases || showProductionForecast;
+  const showGroupProduction = showProductionLines || showProduction || showRecipeCalculator || showSupplies || showProductionKpis || showPurchases || showProductionForecast;
 
   const showSalesReports = !isAuxiliarContable && !isRH && ((canAccessRoutes || isOperator) || hasExtraMenu('sales_reports'));
   const showCommissions = !isAuxiliarContable && (isAdmin || isGerencia || isRH || canAccessRoutes || isOperator || hasExtraMenu('commissions'));
@@ -418,7 +421,7 @@ function App() {
         setActiveTab('recursos_humanos');
       }
     } else if (user?.role === 'produccion_linea' || user?.role === 'produccion' || user?.role === 'supervisor_produccion') {
-      if (activeTab !== 'formatos') {
+      if (activeTab !== 'formatos' && activeTab !== 'recipe_calculator') {
         setActiveTab('production');
       }
     } else if (user?.role === 'supervisor_rutas' || user?.role === 'supervisor') {
@@ -775,6 +778,21 @@ function App() {
                 </button>
               )}
 
+              {/* Calculadora de Recetas */}
+              {showRecipeCalculator && (
+                <button
+                  onClick={() => setActiveTab('recipe_calculator')}
+                  className={`flex items-center gap-2 md:gap-3 px-3.5 md:px-3 py-2 md:py-2.5 rounded-xl text-xs md:text-sm font-bold transition-all whitespace-nowrap shrink-0 ${
+                    activeTab === 'recipe_calculator'
+                      ? 'bg-emerald-600 text-white shadow-sm'
+                      : 'text-slate-700 hover:bg-emerald-50 hover:text-emerald-700 bg-slate-50 md:bg-transparent border border-slate-200/60 md:border-transparent'
+                  }`}
+                >
+                  <Calculator className={`w-4 h-4 md:w-4.5 md:h-4.5 shrink-0 ${activeTab === 'recipe_calculator' ? 'text-white' : 'text-emerald-600'}`} />
+                  <span>Calculadora Recetas</span>
+                </button>
+              )}
+
               {/* Inventario de Insumos */}
               {showSupplies && (
                 <button 
@@ -1115,7 +1133,24 @@ function App() {
               {activeTab === 'settings' && showSettings && <SettingsView state={state} setState={setState} />}
               {activeTab === 'zones' && showZones && <ZonesView state={state} setState={setState} />}
               {(activeTab === 'production' || activeTab === 'production_lines') && (showProduction || showProductionLines) && (
-                <ProductionPipelineView role={role} user={user} state={state} />
+                <ProductionPipelineView
+                  role={role}
+                  user={user}
+                  state={state}
+                  calculatorPrefill={calculatorPrefill}
+                  onClearCalculatorPrefill={() => setCalculatorPrefill(null)}
+                  onOpenCalculator={() => setActiveTab('recipe_calculator')}
+                />
+              )}
+              {activeTab === 'recipe_calculator' && showRecipeCalculator && (
+                <RecipeCalculatorView
+                  role={role}
+                  user={user}
+                  onSendToCapture={(payload) => {
+                    setCalculatorPrefill(payload);
+                    setActiveTab('production');
+                  }}
+                />
               )}
               {activeTab === 'supplies_inventory' && showSupplies && <SuppliesInventoryView role={role} user={user} state={state} />}
               {activeTab === 'production_kpis' && showProductionKpis && <ProductionKpisView role={role} user={user} state={state} />}

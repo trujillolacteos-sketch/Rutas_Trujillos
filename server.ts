@@ -61,6 +61,12 @@ import {
   deleteLineReport
 } from './server/productionLinesService.ts';
 import {
+  getRecipesPayload,
+  saveRecipesConfig,
+  calculateRecipeById,
+  validateCaptureById
+} from './server/recipeService.ts';
+import {
   initPipelineOnStartup,
   getPipelineState,
   getTraceabilityChain,
@@ -3440,6 +3446,59 @@ async function startServer() {
         success: false,
         error: err?.message || 'No se pudo descargar el formato.'
       });
+    }
+  });
+
+
+  // ============================================================================
+  // RECETAS ESTANDARIZADAS, CALCULADORA Y PARÁMETROS DE ALERTAS
+  // (Solo admin / gerencia pueden editar recetas o parámetros de alerta)
+  // ============================================================================
+  app.get('/api/production/recipes', requireAuth, async (_req: AuthRequest, res) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ success: true, ...getRecipesPayload() });
+    } catch (err: any) {
+      res.status(500).json({ success: false, message: err?.message || 'Error al cargar recetas estándar.' });
+    }
+  });
+
+  app.put('/api/production/recipes', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const effectiveRole = await resolveFormatosRole(req);
+      if (!['admin', 'gerencia'].includes(effectiveRole)) {
+        return res.status(403).json({
+          success: false,
+          message: 'Solo Gerencia o Admin pueden modificar recetas estándar o parámetros de alerta.'
+        });
+      }
+      const actor = String(req.headers['x-username'] || req.user?.email || req.user?.uid || effectiveRole);
+      const saved = saveRecipesConfig(req.body, actor);
+      res.json({ success: true, ...saved, costMap: getRecipesPayload().costMap });
+    } catch (err: any) {
+      res.status(400).json({ success: false, message: err?.message || 'Error al guardar recetas estándar.' });
+    }
+  });
+
+  app.post('/api/production/recipes/calculate', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const { recipeId, options } = req.body || {};
+      if (!recipeId) return res.status(400).json({ success: false, message: 'recipeId requerido.' });
+      const result = calculateRecipeById(recipeId, options || { mode: 'by_base', amount: 100 });
+      res.json({ success: true, result });
+    } catch (err: any) {
+      res.status(400).json({ success: false, message: err?.message || 'Error al calcular receta.' });
+    }
+  });
+
+  app.post('/api/production/recipes/validate', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const { recipeId, input } = req.body || {};
+      if (!recipeId) return res.status(400).json({ success: false, message: 'recipeId requerido.' });
+      const validation = validateCaptureById(recipeId, input || { baseAmount: 0, ingredients: [] });
+      res.json({ success: true, validation });
+    } catch (err: any) {
+      res.status(400).json({ success: false, message: err?.message || 'Error al validar captura.' });
     }
   });
 
