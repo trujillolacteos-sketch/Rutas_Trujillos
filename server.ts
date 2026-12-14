@@ -68,6 +68,7 @@ import {
   calculateRecipeById,
   validateCaptureById
 } from './server/recipeService.ts';
+import { getUnifiedProductionKPIs } from './server/productionHistoryService.ts';
 import {
   initPipelineOnStartup,
   getPipelineState,
@@ -3323,11 +3324,12 @@ async function startServer() {
     }
   });
 
-  // Production KPIs Endpoint
+  // Production KPIs Endpoint (Histórico depurado 2025-2026 + Producción Actual App)
   app.get('/api/production/kpis', requireAuth, (req, res) => {
     try {
-      const { startDate, endDate, categoria, lineId } = req.query as Record<string, string>;
-      const kpis = getProductionKPIs({ startDate, endDate, categoria, lineId });
+      const { startDate, endDate, categoria, lineId, source } = req.query as Record<string, string>;
+      const srcMode = source === 'historical' || source === 'live' ? source : 'all';
+      const kpis = getUnifiedProductionKPIs({ startDate, endDate, categoria, lineId, source: srcMode });
       res.json(kpis);
     } catch (err: any) {
       res.status(500).json({ error: err.message });

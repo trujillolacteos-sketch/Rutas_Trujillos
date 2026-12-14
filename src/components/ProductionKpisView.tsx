@@ -110,7 +110,17 @@ interface KpisResponse {
   byCategory: CategoryKpi[];
   byLine: LineKpi[];
   dailyTrend: DailyTrendItem[];
-  recentBatches: RecentBatchItem[];
+  monthlyTrend?: (DailyTrendItem & { lotes?: number })[];
+  recentBatches: (RecentBatchItem & { sourceKind?: 'live' | 'historical'; corrected?: boolean })[];
+  allCategories?: string[];
+  historicalMeta?: {
+    totalHistoricalBatches: number;
+    correctedBatchesInFilter: number;
+    dateFrom: string;
+    dateTo: string;
+    liveBatchesCount: number;
+    source: string;
+  };
 }
 
 const COLORS = ['#4f46e5', '#2563eb', '#059669', '#d97706', '#dc2626', '#7c3aed', '#0891b2', '#e11d48'];
@@ -126,14 +136,15 @@ export default function ProductionKpisView({
 }) {
   const [data, setData] = useState<KpisResponse | null>(null);
   const [loading, setLoading] = useState(true);
-  const [periodPreset, setPeriodPreset] = useState<'all' | 'today' | 'week' | 'month' | 'last30' | 'custom'>('all');
+  const [periodPreset, setPeriodPreset] = useState<'all' | '2026' | '2025' | 'today' | 'week' | 'month' | 'last30' | 'custom'>('all');
+  const [sourceFilter, setSourceFilter] = useState<'all' | 'historical' | 'live'>('all');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [activeTab, setActiveTab] = useState<'graficos' | 'categorias' | 'lineas' | 'lotes'>('graficos');
 
   // Compute dates based on preset
-  const handlePresetChange = (preset: 'all' | 'today' | 'week' | 'month' | 'last30' | 'custom') => {
+  const handlePresetChange = (preset: 'all' | '2026' | '2025' | 'today' | 'week' | 'month' | 'last30' | 'custom') => {
     setPeriodPreset(preset);
     const today = new Date();
     const todayStr = today.toISOString().slice(0, 10);
@@ -141,6 +152,12 @@ export default function ProductionKpisView({
     if (preset === 'all') {
       setStartDate('');
       setEndDate('');
+    } else if (preset === '2026') {
+      setStartDate('2026-01-01');
+      setEndDate('2026-12-31');
+    } else if (preset === '2025') {
+      setStartDate('2025-01-01');
+      setEndDate('2025-12-31');
     } else if (preset === 'today') {
       setStartDate(todayStr);
       setEndDate(todayStr);
@@ -168,6 +185,7 @@ export default function ProductionKpisView({
       if (startDate) params.append('startDate', startDate);
       if (endDate) params.append('endDate', endDate);
       if (selectedCategory && selectedCategory !== 'all') params.append('categoria', selectedCategory);
+      if (sourceFilter && sourceFilter !== 'all') params.append('source', sourceFilter);
 
       const res = await apiFetch(`/api/production/kpis?${params.toString()}`);
       if (res.ok) {
@@ -183,7 +201,7 @@ export default function ProductionKpisView({
 
   useEffect(() => {
     fetchKpis();
-  }, [startDate, endDate, selectedCategory]);
+  }, [startDate, endDate, selectedCategory, sourceFilter]);
 
   // Export CSV
   const handleExportCSV = () => {
@@ -241,6 +259,11 @@ export default function ProductionKpisView({
             <p className="text-xs md:text-sm text-slate-500 font-medium">
               Rendimiento de leche, conversión Lt/Kg, aprovechamiento de empacado, mermas y costos
             </p>
+            {data?.historicalMeta && data.historicalMeta.totalHistoricalBatches > 0 && (
+              <div className="inline-flex items-center gap-1.5 mt-1.5 px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-[11px] font-bold text-emerald-800">
+                <span>Histórico depurado integrado: {data.historicalMeta.totalHistoricalBatches.toLocaleString('es-MX')} lotes ({data.historicalMeta.dateFrom} → {data.historicalMeta.dateTo}) + captura actual</span>
+              </div>
+            )}
           </div>
         </div>
 
@@ -269,47 +292,84 @@ export default function ProductionKpisView({
       {/* Filter Toolbar */}
       <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm flex flex-col md:flex-row gap-3 items-stretch md:items-center justify-between">
         {/* Preset Buttons */}
-        <div className="flex flex-wrap items-center gap-1 bg-slate-100 p-1 rounded-xl text-xs font-bold">
-          <button
-            onClick={() => handlePresetChange('all')}
-            className={`px-3 py-1.5 rounded-lg transition-all ${
-              periodPreset === 'all' ? 'bg-white text-indigo-700 shadow-sm' : 'text-slate-600 hover:text-slate-800'
-            }`}
-          >
-            Histórico Completo
-          </button>
-          <button
-            onClick={() => handlePresetChange('today')}
-            className={`px-3 py-1.5 rounded-lg transition-all ${
-              periodPreset === 'today' ? 'bg-white text-indigo-700 shadow-sm' : 'text-slate-600 hover:text-slate-800'
-            }`}
-          >
-            Hoy
-          </button>
-          <button
-            onClick={() => handlePresetChange('week')}
-            className={`px-3 py-1.5 rounded-lg transition-all ${
-              periodPreset === 'week' ? 'bg-white text-indigo-700 shadow-sm' : 'text-slate-600 hover:text-slate-800'
-            }`}
-          >
-            Últimos 7 Días
-          </button>
-          <button
-            onClick={() => handlePresetChange('month')}
-            className={`px-3 py-1.5 rounded-lg transition-all ${
-              periodPreset === 'month' ? 'bg-white text-indigo-700 shadow-sm' : 'text-slate-600 hover:text-slate-800'
-            }`}
-          >
-            Este Mes
-          </button>
-          <button
-            onClick={() => handlePresetChange('last30')}
-            className={`px-3 py-1.5 rounded-lg transition-all ${
-              periodPreset === 'last30' ? 'bg-white text-indigo-700 shadow-sm' : 'text-slate-600 hover:text-slate-800'
-            }`}
-          >
-            Últimos 30 Días
-          </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1 bg-slate-100 p-1 rounded-xl text-xs font-bold">
+            <button
+              onClick={() => handlePresetChange('all')}
+              className={`px-3 py-1.5 rounded-lg transition-all ${
+                periodPreset === 'all' ? 'bg-white text-indigo-700 shadow-sm' : 'text-slate-600 hover:text-slate-800'
+              }`}
+            >
+              Histórico Completo
+            </button>
+            <button
+              onClick={() => handlePresetChange('2026')}
+              className={`px-2.5 py-1.5 rounded-lg transition-all ${
+                periodPreset === '2026' ? 'bg-white text-indigo-700 shadow-sm' : 'text-slate-600 hover:text-slate-800'
+              }`}
+            >
+              2026
+            </button>
+            <button
+              onClick={() => handlePresetChange('2025')}
+              className={`px-2.5 py-1.5 rounded-lg transition-all ${
+                periodPreset === '2025' ? 'bg-white text-indigo-700 shadow-sm' : 'text-slate-600 hover:text-slate-800'
+              }`}
+            >
+              2025
+            </button>
+            <button
+              onClick={() => handlePresetChange('last30')}
+              className={`px-2.5 py-1.5 rounded-lg transition-all ${
+                periodPreset === 'last30' ? 'bg-white text-indigo-700 shadow-sm' : 'text-slate-600 hover:text-slate-800'
+              }`}
+            >
+              30 Días
+            </button>
+            <button
+              onClick={() => handlePresetChange('month')}
+              className={`px-2.5 py-1.5 rounded-lg transition-all ${
+                periodPreset === 'month' ? 'bg-white text-indigo-700 shadow-sm' : 'text-slate-600 hover:text-slate-800'
+              }`}
+            >
+              Este Mes
+            </button>
+            <button
+              onClick={() => handlePresetChange('week')}
+              className={`px-2.5 py-1.5 rounded-lg transition-all ${
+                periodPreset === 'week' ? 'bg-white text-indigo-700 shadow-sm' : 'text-slate-600 hover:text-slate-800'
+              }`}
+            >
+              7 Días
+            </button>
+            <button
+              onClick={() => handlePresetChange('today')}
+              className={`px-2.5 py-1.5 rounded-lg transition-all ${
+                periodPreset === 'today' ? 'bg-white text-indigo-700 shadow-sm' : 'text-slate-600 hover:text-slate-800'
+              }`}
+            >
+              Hoy
+            </button>
+          </div>
+
+          {/* Source Filter */}
+          <div className="flex items-center gap-1 bg-emerald-50 border border-emerald-200 p-1 rounded-xl text-[11px] font-bold">
+            {[
+              { id: 'all', label: 'Todo' },
+              { id: 'historical', label: 'Histórico 25-26' },
+              { id: 'live', label: 'Solo App Actual' }
+            ].map((s) => (
+              <button
+                key={s.id}
+                onClick={() => setSourceFilter(s.id as any)}
+                className={`px-2.5 py-1 rounded-lg transition-all ${
+                  sourceFilter === s.id ? 'bg-emerald-600 text-white shadow-sm' : 'text-emerald-800 hover:bg-emerald-100'
+                }`}
+              >
+                {s.label}
+              </button>
+            ))}
+          </div>
         </div>
 
         {/* Custom date range & Category */}
@@ -344,9 +404,9 @@ export default function ProductionKpisView({
             className="text-xs font-bold text-slate-700 bg-slate-100 px-3 py-2 rounded-xl border-none focus:ring-2 focus:ring-indigo-500"
           >
             <option value="all">Todas las Categorías</option>
-            {data?.byCategory.map(c => (
-              <option key={c.categoria} value={c.categoria}>
-                {c.categoria}
+            {(data?.allCategories || data?.byCategory.map(c => c.categoria) || []).map(cat => (
+              <option key={cat} value={cat}>
+                {cat}
               </option>
             ))}
           </select>
@@ -526,55 +586,70 @@ export default function ProductionKpisView({
       {/* VIEW 1: GRÁFICOS */}
       {activeTab === 'graficos' && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          {/* Chart 1: Producción vs Empaque en el tiempo */}
-          <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-4">
-            <div className="flex items-center justify-between">
-              <div>
-                <h3 className="text-sm font-bold text-slate-800">Producción vs Empaque (Kg)</h3>
-                <span className="text-[11px] text-slate-400">Kilos elaborados vs kilos empacados por día</span>
-              </div>
-              <BarChart3 className="w-4 h-4 text-indigo-500" />
-            </div>
-
-            <div className="h-64 w-full">
-              {data?.dailyTrend && data.dailyTrend.length > 0 ? (
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={data.dailyTrend} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
-                    <XAxis dataKey="fecha" stroke="#94a3b8" fontSize={10} tickLine={false} />
-                    <YAxis stroke="#94a3b8" fontSize={10} tickLine={false} />
-                    <RechartsTooltip
-                      contentStyle={{ backgroundColor: '#1e293b', border: 'none', borderRadius: '12px', color: '#fff', fontSize: '11px' }}
-                    />
-                    <Legend wrapperStyle={{ fontSize: '11px', paddingTop: '10px' }} />
-                    <Bar dataKey="kgProduced" name="Kg Producidos" fill="#4f46e5" radius={[4, 4, 0, 0]} />
-                    <Bar dataKey="kgPackaged" name="Kg Empacados" fill="#10b981" radius={[4, 4, 0, 0]} />
-                  </BarChart>
-                </ResponsiveContainer>
-              ) : (
-                <div className="h-full flex items-center justify-center text-slate-400 text-xs">
-                  Sin registros suficientes para graficar
+          {/* Chart 1: Producción vs Empaque en el tiempo (Mensual en rangos largos, Diario en rangos cortos) */}
+          {(() => {
+            const useMonthly = (data?.dailyTrend?.length || 0) > 45 && (data?.monthlyTrend?.length || 0) > 1;
+            const trendData = useMonthly ? data?.monthlyTrend || [] : data?.dailyTrend || [];
+            return (
+              <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-4">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-800">
+                      Producción vs Empaque ({useMonthly ? 'Mensual · Kg' : 'Diario · Kg'})
+                    </h3>
+                    <span className="text-[11px] text-slate-400">
+                      {useMonthly
+                        ? `Evolución mensual (${trendData.length} meses)`
+                        : 'Kilos elaborados vs kilos empacados por día'}
+                    </span>
+                  </div>
+                  <BarChart3 className="w-4 h-4 text-indigo-500" />
                 </div>
-              )}
-            </div>
-          </div>
+
+                <div className="h-64 w-full">
+                  {trendData.length > 0 ? (
+                    <ResponsiveContainer width="100%" height="100%">
+                      <BarChart data={trendData} margin={{ top: 10, right: 10, left: -15, bottom: 0 }}>
+                        <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
+                        <XAxis dataKey="fecha" stroke="#94a3b8" fontSize={10} tickLine={false} />
+                        <YAxis stroke="#94a3b8" fontSize={10} tickLine={false} />
+                        <RechartsTooltip
+                          contentStyle={{ backgroundColor: '#1e293b', border: 'none', borderRadius: '12px', color: '#fff', fontSize: '11px' }}
+                        />
+                        <Legend wrapperStyle={{ fontSize: '11px', paddingTop: '10px' }} />
+                        <Bar dataKey="kgProduced" name="Kg Producidos" fill="#4f46e5" radius={[4, 4, 0, 0]} />
+                        <Bar dataKey="kgPackaged" name="Kg Empacados" fill="#10b981" radius={[4, 4, 0, 0]} />
+                      </BarChart>
+                    </ResponsiveContainer>
+                  ) : (
+                    <div className="h-full flex items-center justify-center text-slate-400 text-xs">
+                      Sin registros suficientes para graficar
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
 
           {/* Chart 2: Rendimiento Leche/Queso por Categoría */}
           <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-4">
             <div className="flex items-center justify-between">
               <div>
                 <h3 className="text-sm font-bold text-slate-800">Rendimiento (Lt Leche / Kg Queso)</h3>
-                <span className="text-[11px] text-slate-400">Eficiencia de conversión por tipo de queso</span>
+                <span className="text-[11px] text-slate-400">Eficiencia de conversión en productos lácteos base leche</span>
               </div>
               <Droplets className="w-4 h-4 text-blue-500" />
             </div>
 
             <div className="h-64 w-full">
-              {data?.byCategory && data.byCategory.length > 0 ? (
+              {data?.byCategory && data.byCategory.some(c => c.yieldLtPerKg > 0) ? (
                 <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={data.byCategory} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
+                  <BarChart
+                    data={data.byCategory.filter(c => c.yieldLtPerKg > 0).slice(0, 12)}
+                    margin={{ top: 10, right: 10, left: -20, bottom: 0 }}
+                  >
                     <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" />
-                    <XAxis dataKey="categoria" stroke="#94a3b8" fontSize={10} tickLine={false} tickFormatter={v => v.replace('All / Quesos / ', '')} />
+                    <XAxis dataKey="categoria" stroke="#94a3b8" fontSize={9} tickLine={false} tickFormatter={v => v.replace(/^Queso\s+/i, '').replace('All / Quesos / ', '')} />
                     <YAxis stroke="#94a3b8" fontSize={10} tickLine={false} />
                     <RechartsTooltip
                       contentStyle={{ backgroundColor: '#1e293b', border: 'none', borderRadius: '12px', color: '#fff', fontSize: '11px' }}
