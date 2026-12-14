@@ -16,7 +16,9 @@ import {
   Info,
   ShieldAlert,
   DollarSign,
-  Sliders
+  Sliders,
+  FileSpreadsheet,
+  ExternalLink
 } from 'lucide-react';
 import {
   RecipesConfigFile,
@@ -70,6 +72,8 @@ export default function RecipeCalculatorView({
 
   const [config, setConfig] = useState<RecipesConfigFile | null>(null);
   const [costMap, setCostMap] = useState<Record<string, number>>({});
+  const [sheetUrl, setSheetUrl] = useState<string>('');
+  const [syncingSheet, setSyncingSheet] = useState(false);
   const [activeModeView, setActiveModeView] = useState<'calculator' | 'editor'>('calculator');
 
   // Calculator selection & options
@@ -110,6 +114,7 @@ export default function RecipeCalculatorView({
       };
       setConfig(loadedCfg);
       setCostMap(data.costMap || {});
+      if (data.sheetUrl) setSheetUrl(data.sheetUrl);
       setDraftAlertParams(JSON.parse(JSON.stringify(loadedCfg.alertParams)));
       setDraftRecipes(JSON.parse(JSON.stringify(loadedCfg.recipes)));
     } catch (e: any) {
@@ -328,14 +333,39 @@ export default function RecipeCalculatorView({
       };
       setConfig(saved);
       if (data.costMap) setCostMap(data.costMap);
+      if (data.sheetUrl) setSheetUrl(data.sheetUrl);
       setDraftAlertParams(JSON.parse(JSON.stringify(saved.alertParams)));
       setDraftRecipes(JSON.parse(JSON.stringify(saved.recipes)));
-      setFeedback('Recetas estándar y parámetros de alerta actualizados correctamente.');
-      setTimeout(() => setFeedback(null), 5000);
+      const sheetMsg = data.sheetSync?.success
+        ? ` y sincronizado en Google Sheets (${data.sheetSync.rowsWritten} filas en Recetas_Estandar + Parametros_Alertas)`
+        : ' (localmente; pendiente sincronización con Google Sheets)';
+      setFeedback(`Recetas estándar y parámetros de alerta guardados${sheetMsg}.`);
+      setTimeout(() => setFeedback(null), 6000);
     } catch (e: any) {
       setError(e?.message || 'Error al guardar cambios.');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleManualSyncSheet = async () => {
+    if (!canEditRecipesAndAlerts) return;
+    setSyncingSheet(true);
+    setError(null);
+    setFeedback(null);
+    try {
+      const res = await apiFetch('/api/production/recipes/sync-sheets', { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.sheetSync?.error || data.message || 'No se pudo sincronizar con Google Sheets.');
+      }
+      if (data.sheetSync?.sheetUrl) setSheetUrl(data.sheetSync.sheetUrl);
+      setFeedback(`Google Sheets actualizado: ${data.sheetSync.rowsWritten} filas en "Recetas_Estandar" y "Parametros_Alertas".`);
+      setTimeout(() => setFeedback(null), 6000);
+    } catch (e: any) {
+      setError(e?.message || 'Error al sincronizar con Google Sheets.');
+    } finally {
+      setSyncingSheet(false);
     }
   };
 
@@ -382,6 +412,28 @@ export default function RecipeCalculatorView({
             >
               <Printer className="w-4 h-4" />
               Imprimir Hoja Tina
+            </button>
+          )}
+          {canEditRecipesAndAlerts && sheetUrl && (
+            <a
+              href={sheetUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 text-xs font-semibold transition"
+            >
+              <FileSpreadsheet className="w-4 h-4" />
+              <span>Hoja Recetas (Sheets)</span>
+              <ExternalLink className="w-3.5 h-3.5" />
+            </a>
+          )}
+          {canEditRecipesAndAlerts && activeModeView === 'editor' && (
+            <button
+              onClick={handleManualSyncSheet}
+              disabled={syncingSheet}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 text-xs font-semibold transition disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${syncingSheet ? 'animate-spin' : ''}`} />
+              {syncingSheet ? 'Sincronizando...' : 'Sincronizar Sheet'}
             </button>
           )}
           {canEditRecipesAndAlerts && (

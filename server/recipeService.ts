@@ -2,15 +2,23 @@ import fs from 'fs';
 import path from 'path';
 import { getProductionConfig } from './productionService.ts';
 import {
+  syncRecipesToGoogleSheet,
+  loadRecipesFromGoogleSheet,
+  RECIPES_SPREADSHEET_URL
+} from './recipesSheetService.ts';
+import type {
   RecipesConfigFile,
   RecipeDefinition,
   AlertParams,
-  CalculatorOptions,
+  CalculatorOptions
+} from '../src/lib/recipeEngine.ts';
+import {
   calculateRecipe,
   validateCaptureAgainstRecipe
 } from '../src/lib/recipeEngine.ts';
 
 const RECIPES_CONFIG_FILE = path.join(process.cwd(), 'server', 'recipesConfig.json');
+let _lastSheetUrl = RECIPES_SPREADSHEET_URL;
 
 export function loadRecipesConfig(): RecipesConfigFile {
   if (!fs.existsSync(RECIPES_CONFIG_FILE)) {
@@ -25,7 +33,6 @@ export function saveRecipesConfig(next: RecipesConfigFile, updatedBy: string): R
     throw new Error('Estructura de recetas o parámetros de alerta inválida.');
   }
 
-  // Sanitize alertParams bounds
   const ap: AlertParams = {
     warningTolerancePct: Math.min(100, Math.max(5, Number(next.alertParams.warningTolerancePct) || 20)),
     criticalFactorHigh: Math.min(20, Math.max(1.5, Number(next.alertParams.criticalFactorHigh) || 3)),
@@ -41,24 +48,64 @@ export function saveRecipesConfig(next: RecipesConfigFile, updatedBy: string): R
     updatedAt: new Date().toISOString(),
     updatedBy,
     alertParams: ap,
-    recipes: next.recipes.map((r: RecipeDefinition) => ({
-      ...r,
-      yieldPer100Base: Math.max(0.1, Number(r.yieldPer100Base) || 10),
-      yieldMinPer100: Math.max(0.1, Number(r.yieldMinPer100) || 5),
-      yieldMaxPer100: Math.max(0.1, Number(r.yieldMaxPer100) || 20),
-      defaultBatchSize: Math.max(1, Number(r.defaultBatchSize) || 100),
-      ingredients: (r.ingredients || []).map((ing) => ({
-        ...ing,
-        name: String(ing.name || '').trim(),
-        per100Base: Math.max(0, Number(ing.per100Base) || 0),
-        unit: ing.unit === 'lt' || ing.unit === 'pz' ? ing.unit : 'kg',
-        required: Boolean(ing.required)
-      })).filter((ing) => ing.name.length > 0)
-    }))
+    recipes: next.recipes
+      .map((r: RecipeDefinition) => ({
+        ...r,
+        yieldPer100Base: Math.max(0.1, Number(r.yieldPer100Base) || 10),
+        yieldMinPer100: Math.max(0.1, Number(r.yieldMinPer100) || 5),
+        yieldMaxPer100: Math.max(0.1, Number(r.yieldMaxPer100) || 20),
+        defaultBatchSize: Math.max(1, Number(r.defaultBatchSize) || 100),
+        ingredients: (r.ingredients || [])
+          .map((ing) => ({
+            ...ing,
+            name: String(ing.name || '').trim(),
+            per100Base: Math.max(0, Number(ing.per100Base) || 0),
+            unit: ing.unit === 'lt' || ing.unit === 'pz' ? ing.unit : 'kg',
+            required: Boolean(ing.required)
+          }))
+          .filter((ing) => ing.name.length > 0)
+      }))
   };
 
   fs.writeFileSync(RECIPES_CONFIG_FILE, JSON.stringify(sanitized, null, 2), 'utf8');
   return sanitized;
+}
+
+export async function saveRecipesConfigAndSync(next: RecipesConfigFile, updatedBy: string) {
+  const saved = saveRecipesConfig(next, updatedBy);
+  const sheetSync = await syncRecipesToGoogleSheet(saved);
+  if (sheetSync.success && sheetSync.sheetUrl) {
+    _lastSheetUrl = sheetSync.sheetUrl;
+  }
+  return { saved, sheetSync };
+}
+
+export async function forceSyncRecipesToSheet() {
+  const cfg = loadRecipesConfig();
+  const sheetSync = await syncRecipesToGoogleSheet(cfg);
+  if (sheetSync.success && sheetSync.sheetUrl) {
+    _lastSheetUrl = sheetSync.sheetUrl;
+  }
+  return sheetSync;
+}
+
+export async function initRecipesOnStartup(): Promise<void> {
+  try {
+    const localCfg = loadRecipesConfig();
+    const remoteCfg = await loadRecipesFromGoogleSheet();
+    if (remoteCfg && (Number(remoteCfg.version) || 0) >= (Number(localCfg.version) || 0)) {
+      fs.writeFileSync(RECIPES_CONFIG_FILE, JSON.stringify(remoteCfg, null, 2), 'utf8');
+      console.log(`[Recipes] Cargadas ${remoteCfg.recipes.length} recetas estándar (v${remoteCfg.version}) desde Google Sheets.`);
+    } else {
+      const res = await syncRecipesToGoogleSheet(localCfg);
+      if (res.success) {
+        _lastSheetUrl = res.sheetUrl;
+        console.log(`[Recipes] Sembradas ${res.rowsWritten} filas en Google Sheets (Recetas_Estandar y Parametros_Alertas).`);
+      }
+    }
+  } catch (err: any) {
+    console.warn('[Recipes] initRecipesOnStartup warning:', err?.message || err);
+  }
 }
 
 export function buildIngredientCostMap(): Record<string, number> {
@@ -77,7 +124,8 @@ export function getRecipesPayload() {
   const costMap = buildIngredientCostMap();
   return {
     ...cfg,
-    costMap
+    costMap,
+    sheetUrl: _lastSheetUrl
   };
 }
 

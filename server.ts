@@ -62,7 +62,9 @@ import {
 } from './server/productionLinesService.ts';
 import {
   getRecipesPayload,
-  saveRecipesConfig,
+  saveRecipesConfigAndSync,
+  forceSyncRecipesToSheet,
+  initRecipesOnStartup,
   calculateRecipeById,
   validateCaptureById
 } from './server/recipeService.ts';
@@ -550,6 +552,13 @@ async function initPersistentDatabase() {
     await initPipelineOnStartup();
   } catch (pErr: any) {
     console.warn("Google Sheets Trazabilidad Producción notice:", pErr.message);
+  }
+
+  // Google Sheets Recetas Estándar y Parámetros de Alertas (sin alterar costeo)
+  try {
+    await initRecipesOnStartup();
+  } catch (rErr: any) {
+    console.warn("Google Sheets Recetas Estándar notice:", rErr.message);
   }
 
   // Solo hasta terminar la restauración completa desde Google Sheets habilitamos el chequeo semanal
@@ -3473,10 +3482,27 @@ async function startServer() {
         });
       }
       const actor = String(req.headers['x-username'] || req.user?.email || req.user?.uid || effectiveRole);
-      const saved = saveRecipesConfig(req.body, actor);
-      res.json({ success: true, ...saved, costMap: getRecipesPayload().costMap });
+      const { saved, sheetSync } = await saveRecipesConfigAndSync(req.body, actor);
+      const payload = getRecipesPayload();
+      res.json({ success: true, ...saved, costMap: payload.costMap, sheetUrl: payload.sheetUrl, sheetSync });
     } catch (err: any) {
       res.status(400).json({ success: false, message: err?.message || 'Error al guardar recetas estándar.' });
+    }
+  });
+
+  app.post('/api/production/recipes/sync-sheets', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const effectiveRole = await resolveFormatosRole(req);
+      if (!['admin', 'gerencia'].includes(effectiveRole)) {
+        return res.status(403).json({
+          success: false,
+          message: 'Solo Gerencia o Admin pueden sincronizar recetas a Google Sheets.'
+        });
+      }
+      const sheetSync = await forceSyncRecipesToSheet();
+      res.json({ success: sheetSync.success, sheetSync });
+    } catch (err: any) {
+      res.status(500).json({ success: false, message: err?.message || 'Error al sincronizar recetas con Google Sheets.' });
     }
   });
 
