@@ -3472,13 +3472,21 @@ async function startServer() {
     }
   });
 
+  const resolveRecipesEditorRole = async (req: AuthRequest): Promise<string> => {
+    const resolved = await resolveFormatosRole(req);
+    if (resolved) return resolved;
+    if (req.user?.uid === 'local-admin') return 'admin';
+    if (req.user?.uid === 'local-gerencia') return 'gerencia';
+    return '';
+  };
+
   app.put('/api/production/recipes', requireAuth, async (req: AuthRequest, res) => {
     try {
-      const effectiveRole = await resolveFormatosRole(req);
+      const effectiveRole = await resolveRecipesEditorRole(req);
       if (!['admin', 'gerencia'].includes(effectiveRole)) {
         return res.status(403).json({
           success: false,
-          message: 'Solo Gerencia o Admin pueden modificar recetas estándar o parámetros de alerta.'
+          message: `Solo Gerencia o Admin pueden modificar recetas estándar o parámetros de alerta (rol detectado: ${effectiveRole || 'ninguno'}).`
         });
       }
       const actor = String(req.headers['x-username'] || req.user?.email || req.user?.uid || effectiveRole);
@@ -3492,11 +3500,11 @@ async function startServer() {
 
   app.post('/api/production/recipes/sync-sheets', requireAuth, async (req: AuthRequest, res) => {
     try {
-      const effectiveRole = await resolveFormatosRole(req);
+      const effectiveRole = await resolveRecipesEditorRole(req);
       if (!['admin', 'gerencia'].includes(effectiveRole)) {
         return res.status(403).json({
           success: false,
-          message: 'Solo Gerencia o Admin pueden sincronizar recetas a Google Sheets.'
+          message: `Solo Gerencia o Admin pueden sincronizar recetas a Google Sheets (rol detectado: ${effectiveRole || 'ninguno'}).`
         });
       }
       const sheetSync = await forceSyncRecipesToSheet();

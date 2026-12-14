@@ -992,7 +992,11 @@ export default function RecipeCalculatorView({
       };
       const res = await apiFetch('/api/production/recipes', {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Username': user?.username || '',
+          'X-User-Role': effectiveRole
+        },
         body: JSON.stringify(payload)
       });
       const data = await res.json();
@@ -1011,11 +1015,16 @@ export default function RecipeCalculatorView({
       if (data.sheetUrl) setSheetUrl(data.sheetUrl);
       setDraftAlertParams(JSON.parse(JSON.stringify(saved.alertParams)));
       setDraftRecipes(JSON.parse(JSON.stringify(saved.recipes)));
-      const sheetMsg = data.sheetSync?.success
-        ? ` y sincronizado en Google Sheets (${data.sheetSync.rowsWritten} filas en Recetas_Estandar + Parametros_Alertas)`
-        : ' (localmente; pendiente sincronización con Google Sheets)';
-      setFeedback(`Recetas estándar y parámetros de alerta guardados${sheetMsg}.`);
-      setTimeout(() => setFeedback(null), 6000);
+      if (data.sheetSync?.success) {
+        setFeedback(
+          `Recetas y parámetros de alerta guardados y sincronizados en Google Sheets (${data.sheetSync.rowsWritten} filas en Recetas_Estandar + Parametros_Alertas).`
+        );
+      } else {
+        setError(
+          `Se guardó localmente, pero falló la sincronización con Google Sheets: ${data.sheetSync?.error || 'Error desconocido'}`
+        );
+      }
+      setTimeout(() => setFeedback(null), 7000);
     } catch (e: any) {
       setError(e?.message || 'Error al guardar cambios.');
     } finally {
@@ -1029,7 +1038,13 @@ export default function RecipeCalculatorView({
     setError(null);
     setFeedback(null);
     try {
-      const res = await apiFetch('/api/production/recipes/sync-sheets', { method: 'POST' });
+      const res = await apiFetch('/api/production/recipes/sync-sheets', {
+        method: 'POST',
+        headers: {
+          'X-Username': user?.username || '',
+          'X-User-Role': effectiveRole
+        }
+      });
       const data = await res.json();
       if (!res.ok || !data.success) {
         throw new Error(data.sheetSync?.error || data.message || 'No se pudo sincronizar con Google Sheets.');
