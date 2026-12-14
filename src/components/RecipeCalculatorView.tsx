@@ -197,69 +197,449 @@ export default function RecipeCalculatorView({
 
   const handlePrintSheet = () => {
     if (!activeRecipe || !calcResult) return;
-    const win = window.open('', '_blank', 'width=840,height=960');
+    const win = window.open('', '_blank', 'width=900,height=1050');
     if (!win) return;
+
+    const esc = (s: any) =>
+      String(s ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+
+    const logoUrl = `${window.location.origin}/logo-trujillos.png`;
+    const docCode = activeRecipe.formatoCodigo || 'LT-PRO-00';
+    const todayFormatted = new Date().toLocaleDateString('es-MX', {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric'
+    });
+
+    // Build active lot notes / options summary
+    const optBadges: string[] = [];
+    if (includeLechePolvo) optBadges.push('Pedido especial: +1% Leche en Polvo');
+    if (Number(mantequillaExcedenteKg) > 0) optBadges.push(`Excedente Mantequilla: ${mantequillaExcedenteKg} kg`);
+    if (Number(pastaReprocesoKg) > 0) optBadges.push(`Pasta reproceso: ${pastaReprocesoKg} kg`);
+    if (activeRecipe.supportsCustomCreamRatio) {
+      optBadges.push(`Proporción pedido: ${customCremaNaturalPct}% Crema Nat. / ${100 - customCremaNaturalPct}% Sabino`);
+    }
+    if (activeRecipe.supportsSalColorToggle) {
+      optBadges.push(mantequillaConSal ? 'Con Sal' : 'Sin Sal');
+      optBadges.push(mantequillaConColor ? 'Con Color' : 'Sin Color');
+    }
+    if (selectedSaborizantes.length > 0) optBadges.push(`Variante: ${selectedSaborizantes.join(', ')}`);
+    if (Number(curdWeightKg) > 0) optBadges.push(`Sal ajustada a ${curdWeightKg} kg de cuajada`);
+
     const rowsHtml = calcResult.items
       .map(
         (it) => `
         <tr>
-          <td style="padding:8px;border:1px solid #cbd5e1;font-weight:600;">${it.name}${it.note ? `<div style="font-size:11px;color:#64748b;font-weight:400;">${it.note}</div>` : ''}</td>
-          <td style="padding:8px;border:1px solid #cbd5e1;text-align:right;font-family:monospace;">${it.quantity} ${it.unit}</td>
-          <td style="padding:8px;border:1px solid #cbd5e1;text-align:right;font-weight:700;font-size:15px;">${it.scaleDisplay}</td>
-          <td style="padding:8px;border:1px solid #cbd5e1;width:150px;"></td>
-          <td style="padding:8px;border:1px solid #cbd5e1;width:100px;"></td>
+          <td class="label-cell">
+            ${esc(it.name)}
+            ${!it.required ? '<span class="opt-tag">OPC.</span>' : ''}
+            ${it.note ? `<div class="ing-note">${esc(it.note)}</div>` : ''}
+          </td>
+          <td class="text-right mono-val">${esc(it.quantity)} <span class="unit">${esc(it.unit)}</span></td>
+          <td class="text-right scale-val">${esc(it.scaleDisplay)}</td>
+          <td class="input-cell"></td>
+          <td class="input-cell"></td>
+          <td class="input-cell"></td>
         </tr>`
       )
       .join('');
-    win.document.write(`
-      <!doctype html>
-      <html>
-        <head>
-          <meta charset="utf-8" />
-          <title>Hoja de Pesado - ${activeRecipe.nombre}</title>
-          <style>
-            body { font-family: Arial, sans-serif; color: #0f172a; padding: 24px; }
-            h1 { margin: 0 0 4px 0; font-size: 20px; }
-            .sub { color: #475569; font-size: 13px; margin-bottom: 16px; }
-            .meta { display: flex; gap: 16px; margin-bottom: 16px; }
-            .box { flex: 1; border: 1px solid #cbd5e1; border-radius: 6px; padding: 10px; }
-            .lbl { font-size: 11px; text-transform: uppercase; color: #64748b; }
-            .val { font-size: 16px; font-weight: 700; margin-top: 2px; }
-            table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 13px; }
-            th { background: #f1f5f9; padding: 8px; border: 1px solid #cbd5e1; text-align: left; }
-            .sign { margin-top: 32px; display: flex; justify-content: space-between; font-size: 12px; }
-            .line { border-top: 1px solid #334155; width: 220px; text-align: center; padding-top: 6px; }
-          </style>
-        </head>
-        <body>
-          <h1>Lácteos Trujillos — Hoja de Pesado de Tina</h1>
-          <div class="sub">${activeRecipe.lineaLabel} · <strong>${activeRecipe.nombre}</strong> ${activeRecipe.formatoCodigo ? `(${activeRecipe.formatoCodigo})` : ''} · Fecha: ${new Date().toLocaleDateString('es-MX')}</div>
-          <div class="meta">
-            <div class="box"><div class="lbl">Materia Prima Base</div><div class="val">${calcResult.baseAmount} ${calcResult.baseUnit}</div></div>
-            <div class="box"><div class="lbl">Rendimiento Esperado</div><div class="val">${calcResult.expectedOutput} ${calcResult.outputUnit}</div></div>
-            <div class="box"><div class="lbl">Rango Normal (P15–P85)</div><div class="val">${calcResult.outputMin} – ${calcResult.outputMax} ${calcResult.outputUnit}</div></div>
-            <div class="box"><div class="lbl">Lote Asignado</div><div class="val">________________</div></div>
-          </div>
-          <table>
-            <thead>
-              <tr>
-                <th>Insumo</th>
-                <th style="text-align:right;">Captura Sistema</th>
-                <th style="text-align:right;">Pesar en Báscula</th>
-                <th>Lote Origen (Oblig.)</th>
-                <th>Peso Real</th>
-              </tr>
-            </thead>
-            <tbody>${rowsHtml}</tbody>
-          </table>
-          <div class="sign">
-            <div class="line">Operador de Producción</div>
-            <div class="line">Supervisión / Calidad</div>
-          </div>
-          <script>window.onload = () => window.print();</script>
-        </body>
-      </html>
-    `);
+
+    const extraBlankRows = [1, 2]
+      .map(
+        () => `
+        <tr>
+          <td class="label-cell" style="color:var(--lt-muted);font-weight:500;">Otro insumo / ajuste:</td>
+          <td class="input-cell"></td>
+          <td class="input-cell"></td>
+          <td class="input-cell"></td>
+          <td class="input-cell"></td>
+          <td class="input-cell"></td>
+        </tr>`
+      )
+      .join('');
+
+    const isDense = calcResult.items.length >= 10;
+
+    win.document.write(`<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <title>${esc(docCode)} · Hoja de Tina — ${esc(activeRecipe.nombre)}</title>
+  <style>
+    :root {
+      --lt-primary: #1B4332;
+      --lt-secondary: #3A6B35;
+      --lt-tint: #EBF1EC;
+      --lt-tint-alt: #F7FAF7;
+      --lt-tint-warm: #F5F3EA;
+      --lt-border-strong: #1B4332;
+      --lt-border: #9BB0A0;
+      --lt-border-light: #CBD6CE;
+      --lt-text: #18221C;
+      --lt-muted: #516357;
+      --lt-white: #FFFFFF;
+    }
+    @page { size: letter portrait; margin: 0; }
+    * { box-sizing: border-box; margin: 0; padding: 0; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+    html, body {
+      background: #e2e8f0;
+      color: var(--lt-text);
+      font-family: 'Segoe UI', Calibri, 'Helvetica Neue', Arial, sans-serif;
+      font-size: 8.6pt;
+      line-height: 1.24;
+      font-variant-numeric: tabular-nums;
+    }
+    .toolbar {
+      max-width: 8.5in;
+      margin: 12px auto 0 auto;
+      display: flex;
+      justify-content: flex-end;
+      gap: 8px;
+    }
+    .toolbar button {
+      background: var(--lt-primary);
+      color: #fff;
+      border: none;
+      padding: 7px 14px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .toolbar button.sec { background: #475569; }
+    .page-carta {
+      width: 8.5in;
+      min-height: 11in;
+      margin: 10px auto 20px auto;
+      background: var(--lt-white);
+      padding: 0.45in 0.42in 0.30in 0.42in;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14);
+    }
+    @media print {
+      html, body { background: var(--lt-white); }
+      .toolbar { display: none !important; }
+      .page-carta { margin: 0; box-shadow: none; height: 11in; overflow: hidden; }
+    }
+    .doc-header {
+      display: grid;
+      grid-template-columns: 1.65in 1fr 1.65in;
+      border: 1.2px solid var(--lt-border-strong);
+      border-top: 3.5px solid var(--lt-primary);
+      margin-bottom: 5px;
+      background: var(--lt-white);
+    }
+    .doc-header__logo {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 4px 8px;
+      border-right: 1px solid var(--lt-border-strong);
+    }
+    .doc-header__logo img { max-width: 100%; max-height: 54px; object-fit: contain; }
+    .doc-header__title {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 4px 10px;
+      border-right: 1px solid var(--lt-border-strong);
+    }
+    .doc-header__kicker {
+      font-size: 6.3pt;
+      font-weight: 700;
+      letter-spacing: 0.09em;
+      text-transform: uppercase;
+      color: var(--lt-secondary);
+      margin-bottom: 2px;
+    }
+    .doc-header__main {
+      font-size: 10.6pt;
+      font-weight: 800;
+      letter-spacing: 0.03em;
+      text-transform: uppercase;
+      color: var(--lt-primary);
+      line-height: 1.12;
+    }
+    .doc-header__sub {
+      font-size: 8.4pt;
+      font-weight: 700;
+      text-transform: uppercase;
+      color: var(--lt-text);
+      margin-top: 2px;
+      letter-spacing: 0.03em;
+    }
+    .doc-header__meta { display: flex; flex-direction: column; justify-content: center; font-size: 7pt; }
+    .meta-row {
+      display: grid;
+      grid-template-columns: 54px 1fr;
+      border-bottom: 0.6px solid var(--lt-border-light);
+      padding: 2px 6px;
+    }
+    .meta-row:last-child { border-bottom: none; }
+    .meta-label { font-weight: 700; color: var(--lt-primary); }
+    .meta-val { text-align: right; font-weight: 600; color: var(--lt-text); }
+    .folio-val { color: #8B2635; font-weight: 800; letter-spacing: 0.05em; }
+
+    .meta-strip {
+      display: grid;
+      border: 1px solid var(--lt-border-strong);
+      margin-bottom: 5px;
+      background: var(--lt-tint-alt);
+    }
+    .meta-strip--trace { background: var(--lt-tint-warm); }
+    .meta-strip__cell {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3.5px 7px;
+      border-right: 0.8px solid var(--lt-border);
+      font-size: 7.7pt;
+    }
+    .meta-strip__cell:last-child { border-right: none; }
+    .meta-strip__label {
+      font-weight: 700;
+      color: var(--lt-primary);
+      white-space: nowrap;
+      text-transform: uppercase;
+      font-size: 6.8pt;
+      letter-spacing: 0.02em;
+    }
+    .meta-strip__val { font-weight: 700; color: var(--lt-text); }
+    .meta-strip__line { flex: 1; border-bottom: 0.8px solid var(--lt-border); min-height: 11px; }
+
+    .check-strip {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+      border: 1px solid var(--lt-border-strong);
+      background: var(--lt-tint);
+      padding: 3.5px 8px;
+      margin-bottom: 5px;
+      font-size: 7.4pt;
+    }
+    .check-group { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
+    .check-group__title { font-weight: 800; color: var(--lt-primary); text-transform: uppercase; font-size: 6.8pt; letter-spacing: 0.03em; }
+    .cb-item { display: inline-flex; align-items: center; gap: 4px; font-weight: 600; }
+    .cb-box { display: inline-block; width: 10px; height: 10px; border: 1px solid var(--lt-primary); background: var(--lt-white); flex-shrink: 0; }
+    .opt-pill {
+      display: inline-block;
+      background: var(--lt-white);
+      border: 0.8px solid var(--lt-primary);
+      color: var(--lt-primary);
+      padding: 1px 6px;
+      font-size: 6.8pt;
+      font-weight: 700;
+    }
+
+    .form-block { margin-bottom: 5px; }
+    .section-bar {
+      background: var(--lt-primary);
+      color: var(--lt-white);
+      font-size: 7.4pt;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      padding: 3.2px 7px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .section-bar__hint { font-size: 6.5pt; font-weight: 500; text-transform: none; letter-spacing: 0.01em; opacity: 0.92; }
+
+    table.lt-table { width: 100%; border-collapse: collapse; border: 1px solid var(--lt-border-strong); table-layout: fixed; }
+    table.lt-table th, table.lt-table td { border: 0.65px solid var(--lt-border); padding: 2.5px 5px; vertical-align: middle; }
+    table.lt-table thead th {
+      background: var(--lt-tint);
+      color: var(--lt-primary);
+      font-size: 6.7pt;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.02em;
+      text-align: center;
+      padding: 3.5px 4px;
+      border-bottom: 1px solid var(--lt-border-strong);
+    }
+    table.lt-table th.text-left { text-align: left; }
+    table.lt-table td.label-cell { background: var(--lt-tint-alt); font-weight: 700; color: var(--lt-text); font-size: ${isDense ? '7.2pt' : '7.6pt'}; }
+    table.lt-table td.prefill-cell { background: var(--lt-white); font-weight: 800; color: var(--lt-primary); font-size: 8pt; text-align: center; }
+    table.lt-table td.input-cell { background: var(--lt-white); height: ${isDense ? '18px' : '21px'}; }
+    table.lt-table td.text-right { text-align: right; }
+    table.lt-table td.mono-val { font-family: Consolas, 'Courier New', monospace; font-weight: 700; font-size: ${isDense ? '7.4pt' : '7.9pt'}; background: var(--lt-white); }
+    table.lt-table td.scale-val { font-weight: 800; color: var(--lt-primary); background: var(--lt-tint); font-size: ${isDense ? '7.8pt' : '8.4pt'}; }
+    .unit { color: var(--lt-muted); font-size: 6.6pt; font-weight: 600; }
+    .req-tag { color: #9B1C1C; font-weight: 800; font-size: 6.3pt; }
+    .opt-tag { display: inline-block; margin-left: 4px; padding: 0 3px; font-size: 5.8pt; font-weight: 700; color: var(--lt-secondary); border: 0.6px solid var(--lt-border); background: var(--lt-white); }
+    .ing-note { font-size: 6.2pt; font-weight: 400; color: var(--lt-muted); margin-top: 1px; }
+
+    .obs-box { border: 1px solid var(--lt-border-strong); padding: 3.5px 7px 5px 7px; margin-bottom: 5px; }
+    .obs-box__label { font-size: 6.8pt; font-weight: 700; color: var(--lt-primary); text-transform: uppercase; letter-spacing: 0.04em; margin-bottom: 3px; }
+    .obs-line { border-bottom: 0.6px dotted var(--lt-border); height: 13px; }
+
+    .signatures { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 18px; margin-top: 4px; }
+    .sig-box { text-align: center; padding-top: 18px; }
+    .sig-line { border-top: 0.9px solid var(--lt-primary); padding-top: 2.5px; font-size: 7pt; font-weight: 700; color: var(--lt-primary); text-transform: uppercase; letter-spacing: 0.03em; }
+    .sig-sub { font-size: 6.3pt; color: var(--lt-muted); }
+    .doc-footer {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 6.3pt;
+      color: var(--lt-muted);
+      border-top: 0.6px solid var(--lt-border-light);
+      padding-top: 3px;
+      margin-top: 4px;
+    }
+  </style>
+</head>
+<body>
+  <div class="toolbar">
+    <button type="button" onclick="window.print()">Imprimir Hoja de Tina (Carta)</button>
+    <button type="button" class="sec" onclick="window.close()">Cerrar</button>
+  </div>
+  <div class="page-carta">
+    <div>
+      <header class="doc-header">
+        <div class="doc-header__logo">
+          <img id="lt-logo" src="${logoUrl}" alt="Lácteos Trujillos" />
+        </div>
+        <div class="doc-header__title">
+          <div class="doc-header__kicker">Control de Producción · Trazabilidad Obligatoria de Lote Origen</div>
+          <div class="doc-header__main">Hoja de Pesado y Dosificación en Tina</div>
+          <div class="doc-header__sub">${esc(activeRecipe.lineaLabel)} · ${esc(activeRecipe.nombre)}</div>
+        </div>
+        <div class="doc-header__meta">
+          <div class="meta-row"><span class="meta-label">Código:</span><span class="meta-val">${esc(docCode)}</span></div>
+          <div class="meta-row"><span class="meta-label">Versión:</span><span class="meta-val">02 · 2026</span></div>
+          <div class="meta-row"><span class="meta-label">Formato:</span><span class="meta-val">Carta</span></div>
+          <div class="meta-row"><span class="meta-label">Folio:</span><span class="meta-val folio-val">N.º _______</span></div>
+        </div>
+      </header>
+
+      <div class="meta-strip" style="grid-template-columns: 0.95fr 0.7fr 1.25fr 0.85fr;">
+        <div class="meta-strip__cell"><span class="meta-strip__label">Fecha:</span><span class="meta-strip__val">${esc(todayFormatted)}</span></div>
+        <div class="meta-strip__cell"><span class="meta-strip__label">Turno:</span><span class="meta-strip__line"></span></div>
+        <div class="meta-strip__cell"><span class="meta-strip__label">Operador:</span><span class="meta-strip__line"></span></div>
+        <div class="meta-strip__cell"><span class="meta-strip__label">Tina N.º:</span><span class="meta-strip__line"></span></div>
+      </div>
+
+      <div class="meta-strip meta-strip--trace" style="grid-template-columns: 1fr 1fr;">
+        <div class="meta-strip__cell"><span class="meta-strip__label">Lote Padre (Leche / Termo / Crema) (*):</span><span class="meta-strip__line"></span></div>
+        <div class="meta-strip__cell"><span class="meta-strip__label">Lote Hijo (Producción Asignado):</span><span class="meta-strip__line"></span></div>
+      </div>
+
+      <div class="check-strip">
+        <div class="check-group">
+          <span class="check-group__title">Origen Base:</span>
+          <span class="cb-item"><span class="cb-box"></span>Rancho / Pipa hoy</span>
+          <span class="cb-item"><span class="cb-box"></span>Termo (día ant.)</span>
+          <span class="cb-item"><span class="cb-box"></span>Descremado (LT-PRO-01)</span>
+        </div>
+        ${
+          optBadges.length > 0
+            ? `<div class="check-group">${optBadges.map((b) => `<span class="opt-pill">${esc(b)}</span>`).join('')}</div>`
+            : `<div class="check-group"><span class="opt-pill">Receta Estándar v${config?.version || 1}</span></div>`
+        }
+      </div>
+
+      <div class="form-block">
+        <div class="section-bar">
+          <span>1. Parámetros de Tina, Control de Proceso y Rendimiento Esperado</span>
+          <span class="section-bar__hint">Valores calculados por Calculadora Oficial · Completar datos reales al cierre</span>
+        </div>
+        <table class="lt-table">
+          <colgroup><col style="width:21%"/><col style="width:12.3%"/><col style="width:21%"/><col style="width:12.3%"/><col style="width:21%"/><col style="width:12.4%"/></colgroup>
+          <tbody>
+            <tr>
+              <td class="label-cell">Materia Prima Base</td>
+              <td class="prefill-cell">${esc(calcResult.baseAmount.toLocaleString('es-MX'))} ${esc(calcResult.baseUnit)}</td>
+              <td class="label-cell">Rendimiento Esperado</td>
+              <td class="prefill-cell">${esc(calcResult.expectedOutput.toLocaleString('es-MX'))} ${esc(calcResult.outputUnit)}</td>
+              <td class="label-cell">Rango Normal (P15–P85)</td>
+              <td class="prefill-cell">${esc(calcResult.outputMin)}–${esc(calcResult.outputMax)} ${esc(calcResult.outputUnit)}</td>
+            </tr>
+            <tr>
+              <td class="label-cell">Hora inicio <span class="unit">(hh:mm)</span></td><td class="input-cell"></td>
+              <td class="label-cell">Hora fin proceso <span class="unit">(hh:mm)</span></td><td class="input-cell"></td>
+              <td class="label-cell">Temp. proceso <span class="unit">(°C)</span></td><td class="input-cell"></td>
+            </tr>
+            <tr>
+              <td class="label-cell">pH / Acidez final</td><td class="input-cell"></td>
+              <td class="label-cell">Obtenido Real <span class="unit">(${esc(calcResult.outputUnit)})</span></td><td class="input-cell"></td>
+              <td class="label-cell">Suero / Merma <span class="unit">(L / kg)</span></td><td class="input-cell"></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="form-block">
+        <div class="section-bar">
+          <span>2. Dosificación de Insumos y Trazabilidad Obligatoria por Lote de Origen</span>
+          <span class="section-bar__hint">Verificar unidad en báscula (g / mL / pz) · Registrar Lote de Origen en cada insumo utilizado</span>
+        </div>
+        <table class="lt-table">
+          <colgroup>
+            <col style="width:28%"/><col style="width:13%"/><col style="width:15%"/><col style="width:18%"/><col style="width:14%"/><col style="width:12%"/>
+          </colgroup>
+          <thead>
+            <tr>
+              <th class="text-left">Insumo / Ingrediente</th>
+              <th>Captura Sistema</th>
+              <th>Pesar en Báscula</th>
+              <th>Lote Origen <span class="req-tag">(OBLIG.)</span></th>
+              <th>Proveedor</th>
+              <th>Peso Real</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${rowsHtml}
+            ${extraBlankRows}
+          </tbody>
+        </table>
+      </div>
+
+      <div class="obs-box">
+        <div class="obs-box__label">Observaciones / Ajustes de Acidez, Salado, Textura o Desviaciones Autorizadas:</div>
+        <div class="obs-line"></div>
+        <div class="obs-line"></div>
+        <div class="obs-line"></div>
+      </div>
+    </div>
+
+    <div>
+      <div class="signatures">
+        <div class="sig-box"><div class="sig-line">Elaboró · Operador de Línea</div><div class="sig-sub">Nombre y firma</div></div>
+        <div class="sig-box"><div class="sig-line">Recibió · Cámara / Empaque</div><div class="sig-sub">Nombre y firma</div></div>
+        <div class="sig-box"><div class="sig-line">Revisó · Supervisor / Calidad</div><div class="sig-sub">Nombre y firma</div></div>
+      </div>
+      <div class="doc-footer">
+        <span>Lácteos Trujillos · ${esc(activeRecipe.lineaLabel)} (${esc(activeRecipe.nombre)}) · Trazabilidad Obligatoria</span>
+        <span>${esc(docCode)} · Rev. 02 · Hoja de Tina</span>
+      </div>
+    </div>
+  </div>
+  <script>
+    window.addEventListener('load', function () {
+      var img = document.getElementById('lt-logo');
+      if (!img || img.complete) {
+        setTimeout(function () { window.print(); }, 150);
+      } else {
+        img.onload = function () { setTimeout(function () { window.print(); }, 150); };
+        img.onerror = function () { setTimeout(function () { window.print(); }, 150); };
+      }
+    });
+  </script>
+</body>
+</html>`);
     win.document.close();
   };
 
