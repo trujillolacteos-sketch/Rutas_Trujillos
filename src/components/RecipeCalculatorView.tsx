@@ -73,8 +73,7 @@ interface RecipeCalculatorViewProps {
   onSendToCapture?: (payload: CalculatorPrefillPayload) => void;
 }
 
-const LINE_GROUPS: { id: 'all' | RecipeDefinition['familyId']; label: string }[] = [
-  { id: 'all', label: 'Todas las líneas' },
+const LINE_GROUPS: { id: RecipeDefinition['familyId']; label: string }[] = [
   { id: 'calientes', label: 'Calientes' },
   { id: 'frios', label: 'Fríos' },
   { id: 'fundidos', label: 'Fundidos' },
@@ -121,8 +120,8 @@ export default function RecipeCalculatorView({
   const [syncingSheet, setSyncingSheet] = useState(false);
   const [activeModeView, setActiveModeView] = useState<'calculator' | 'editor'>('calculator');
 
-  // Multi-product planner state
-  const [filterLine, setFilterLine] = useState<'all' | RecipeDefinition['familyId']>('all');
+  // Multi-product planner state (strictly single-category / single-process at a time)
+  const [filterLine, setFilterLine] = useState<RecipeDefinition['familyId']>('calientes');
   const [availableWholeMilkL, setAvailableWholeMilkL] = useState<string>('');
   const [selectedPlans, setSelectedPlans] = useState<SelectedBatchPlan[]>([
     {
@@ -223,19 +222,45 @@ export default function RecipeCalculatorView({
 
   const visibleRecipes = useMemo(() => {
     if (!config) return [];
-    if (filterLine === 'all') return config.recipes;
     return config.recipes.filter((r) => r.familyId === filterLine);
   }, [config, filterLine]);
 
+  // Al cambiar de categoría/proceso, limpiar todas las selecciones de otras categorías
+  const handleSelectCategory = (catId: RecipeDefinition['familyId']) => {
+    if (catId === filterLine) return;
+    setFilterLine(catId);
+    setAddingExtraFor(null);
+    setAvailableWholeMilkL('');
+    const list = (config?.recipes || []).filter((r) => r.familyId === catId);
+    if (list.length > 0) {
+      const first = list[0];
+      setSelectedPlans([
+        {
+          recipeId: first.id,
+          mode: 'by_base',
+          amountInput: String(first.defaultBatchSize || 100),
+          customCremaNaturalPct: first.defaultCremaNaturalPct ?? 70,
+          marginPct: '25',
+          extras: []
+        }
+      ]);
+    } else {
+      setSelectedPlans([]);
+    }
+  };
+
   const toggleProductInPlan = (recipe: RecipeDefinition) => {
+    if (recipe.familyId !== filterLine) return;
     setSelectedPlans((prev) => {
-      const exists = prev.some((p) => p.recipeId === recipe.id);
+      // Garantizar que solo existan selecciones de la categoría activa
+      const sameCategory = prev.filter((p) => recipesById[p.recipeId]?.familyId === filterLine);
+      const exists = sameCategory.some((p) => p.recipeId === recipe.id);
       if (exists) {
-        if (prev.length === 1) return prev; // Keep at least 1 selected
-        return prev.filter((p) => p.recipeId !== recipe.id);
+        if (sameCategory.length === 1) return sameCategory; // Mantener al menos 1 seleccionado
+        return sameCategory.filter((p) => p.recipeId !== recipe.id);
       }
       return [
-        ...prev,
+        ...sameCategory,
         {
           recipeId: recipe.id,
           mode: 'by_base',
@@ -459,46 +484,40 @@ export default function RecipeCalculatorView({
     return { items, grandTotalCost: Math.round(grandTotalCost * 100) / 100 };
   }, [computedPlans]);
 
-  // Mass Balance: Whole Milk Available + Descremado Co-products
+  // Mass Balance for the active category (Leche for cheeses/yogurt/jocoque/descremado, Crema natural for crema/mantequilla)
+  const isCreamBaseCategory = filterLine === 'crema' || filterLine === 'mantequilla';
   const massBalance = useMemo(() => {
-    let wholeMilkUsedL = 0;
+    let assignedBase = 0;
     let skimMilkGeneratedL = 0;
-    let skimMilkUsedL = 0;
     let creamGeneratedKg = 0;
-    let creamUsedKg = 0;
 
     for (const entry of computedPlans) {
       const { recipe, result } = entry;
       if (recipe.id === 'descremado') {
-        wholeMilkUsedL += result.baseAmount;
+        assignedBase += result.baseAmount;
         creamGeneratedKg += result.expectedOutput;
         skimMilkGeneratedL += Math.round(result.baseAmount * 0.945 * 10) / 10;
-      } else if (normalizeName(recipe.baseIngredientName) === 'leche entera') {
-        wholeMilkUsedL += result.baseAmount;
-      } else if (normalizeName(recipe.baseIngredientName) === 'leche descremada') {
-        skimMilkUsedL += result.baseAmount;
-      } else if (recipe.familyId === 'mantequilla') {
-        creamUsedKg += result.baseAmount;
       } else if (recipe.familyId === 'crema') {
         const cnItem = result.items.find((i) => normalizeName(i.name) === 'crema natural');
-        if (cnItem) creamUsedKg += cnItem.quantity;
+        assignedBase += cnItem ? cnItem.quantity : 0;
+      } else {
+        assignedBase += result.baseAmount;
       }
     }
 
-    const availWhole = Number(availableWholeMilkL) || 0;
+    const avail = Number(availableWholeMilkL) || 0;
+    const unit = isCreamBaseCategory ? 'kg' : 'L';
     return {
-      availWhole,
-      wholeMilkUsedL: Math.round(wholeMilkUsedL * 10) / 10,
-      wholeMilkRemainingL: availWhole > 0 ? Math.round((availWhole - wholeMilkUsedL) * 10) / 10 : 0,
-      hasDescremado: skimMilkGeneratedL > 0 || creamGeneratedKg > 0,
+      availWhole: avail,
+      unit,
+      label: isCreamBaseCategory ? 'Crema natural disponible' : 'Leche disponible',
+      wholeMilkUsedL: Math.round(assignedBase * 10) / 10,
+      wholeMilkRemainingL: avail > 0 ? Math.round((avail - assignedBase) * 10) / 10 : 0,
+      hasDescremado: filterLine === 'descremado' && (skimMilkGeneratedL > 0 || creamGeneratedKg > 0),
       skimMilkGeneratedL: Math.round(skimMilkGeneratedL * 10) / 10,
-      skimMilkUsedL: Math.round(skimMilkUsedL * 10) / 10,
-      skimMilkDeltaL: Math.round((skimMilkGeneratedL - skimMilkUsedL) * 10) / 10,
-      creamGeneratedKg: Math.round(creamGeneratedKg * 10) / 10,
-      creamUsedKg: Math.round(creamUsedKg * 10) / 10,
-      creamDeltaKg: Math.round((creamGeneratedKg - creamUsedKg) * 10) / 10
+      creamGeneratedKg: Math.round(creamGeneratedKg * 10) / 10
     };
-  }, [computedPlans, availableWholeMilkL]);
+  }, [computedPlans, availableWholeMilkL, filterLine, isCreamBaseCategory]);
 
   // ============================================================================
   // INSTITUTIONAL PRINT (1 PAGE PER PRODUCT + CONSOLIDATED REQUISITION IF 2+)
@@ -1170,38 +1189,40 @@ export default function RecipeCalculatorView({
               <div>
                 <div className="text-xs font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
                   <Layers className="w-3.5 h-3.5 text-emerald-600" />
-                  1. Selecciona uno, dos o más productos a producir hoy ({selectedPlans.length} seleccionado{selectedPlans.length === 1 ? '' : 's'})
+                  1. Elige la categoría (proceso) y selecciona uno o más productos ({selectedPlans.length} seleccionado{selectedPlans.length === 1 ? '' : 's'})
                 </div>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Puedes combinar quesos de la misma línea o de varias líneas a la vez (incluyendo Descremado + Mozzarella + Crema).
+                  La selección múltiple aplica dentro del mismo proceso. Al cambiar de categoría se limpian las selecciones anteriores.
                 </p>
               </div>
 
-              {/* Balance opcional de leche entera disponible */}
+              {/* Balance opcional de materia prima disponible */}
               <div className="flex items-center gap-2 bg-sky-50 border border-sky-200 rounded-xl px-3 py-2">
-                <label className="text-xs font-bold text-sky-900 whitespace-nowrap">Leche entera disponible (opc.):</label>
+                <label className="text-xs font-bold text-sky-900 whitespace-nowrap">
+                  {massBalance.label} (opc.):
+                </label>
                 <input
                   type="number"
                   min="0"
                   step="50"
-                  placeholder="Ej. 2000"
+                  placeholder={isCreamBaseCategory ? 'Ej. 200' : 'Ej. 2000'}
                   value={availableWholeMilkL}
                   onChange={(e) => setAvailableWholeMilkL(e.target.value)}
                   className="w-24 px-2 py-1 rounded-lg border border-sky-300 bg-white text-sm font-bold text-right text-slate-900"
                 />
-                <span className="text-xs font-bold text-sky-800">L</span>
+                <span className="text-xs font-bold text-sky-800">{massBalance.unit}</span>
               </div>
             </div>
 
-            {/* Filtro por línea */}
+            {/* Selector exclusivo de Categoría / Proceso */}
             <div className="flex flex-wrap gap-1.5">
               {LINE_GROUPS.map((g) => (
                 <button
                   key={g.id}
-                  onClick={() => setFilterLine(g.id)}
+                  onClick={() => handleSelectCategory(g.id)}
                   className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition ${
                     filterLine === g.id
-                      ? 'bg-slate-900 text-white border-slate-900'
+                      ? 'bg-slate-900 text-white border-slate-900 shadow-sm'
                       : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
                   }`}
                 >
@@ -1253,9 +1274,9 @@ export default function RecipeCalculatorView({
                     }`}
                   >
                     <div className="flex justify-between font-bold mb-1">
-                      <span>Balance Leche Entera Disponible</span>
+                      <span>Balance {massBalance.label}</span>
                       <span>
-                        Asignados: {massBalance.wholeMilkUsedL.toLocaleString('es-MX')} L / {massBalance.availWhole.toLocaleString('es-MX')} L
+                        Asignados: {massBalance.wholeMilkUsedL.toLocaleString('es-MX')} {massBalance.unit} / {massBalance.availWhole.toLocaleString('es-MX')} {massBalance.unit}
                       </span>
                     </div>
                     <div className="w-full h-2 bg-white/80 rounded-full overflow-hidden border border-slate-200">
@@ -1274,28 +1295,22 @@ export default function RecipeCalculatorView({
                     </div>
                     <div className="mt-1 font-semibold">
                       {massBalance.wholeMilkRemainingL > 0
-                        ? `Saldo libre sin asignar: ${massBalance.wholeMilkRemainingL.toLocaleString('es-MX')} L`
+                        ? `Saldo libre sin asignar: ${massBalance.wholeMilkRemainingL.toLocaleString('es-MX')} ${massBalance.unit}`
                         : massBalance.wholeMilkRemainingL === 0
-                          ? '✓ 100% de la leche entera asignada con exactitud.'
-                          : `⚠️ Te excediste por ${Math.abs(massBalance.wholeMilkRemainingL).toLocaleString('es-MX')} L respecto a la leche disponible.`}
+                          ? `✓ 100% asignado con exactitud.`
+                          : `⚠️ Te excediste por ${Math.abs(massBalance.wholeMilkRemainingL).toLocaleString('es-MX')} ${massBalance.unit} respecto a lo disponible.`}
                     </div>
                   </div>
                 )}
 
                 {massBalance.hasDescremado && (
                   <div className="p-3 rounded-xl border bg-amber-50/70 border-amber-200 text-amber-900 text-xs space-y-1">
-                    <div className="font-bold">Balance de Subproductos de Descremado (Estimado)</div>
-                    <div className="flex justify-between">
-                      <span>Leche descremada generada: <strong>{massBalance.skimMilkGeneratedL.toLocaleString('es-MX')} L</strong></span>
-                      <span>
-                        Usada: <strong>{massBalance.skimMilkUsedL.toLocaleString('es-MX')} L</strong> ({massBalance.skimMilkDeltaL >= 0 ? `+${massBalance.skimMilkDeltaL}` : massBalance.skimMilkDeltaL} L)
-                      </span>
+                    <div className="font-bold">Subproductos Estimados del Descremado</div>
+                    <div>
+                      Leche descremada generada (para Fundidos/Mozzarella): <strong>{massBalance.skimMilkGeneratedL.toLocaleString('es-MX')} L</strong>
                     </div>
-                    <div className="flex justify-between">
-                      <span>Crema natural generada: <strong>{massBalance.creamGeneratedKg.toLocaleString('es-MX')} kg</strong></span>
-                      <span>
-                        Usada: <strong>{massBalance.creamUsedKg.toLocaleString('es-MX')} kg</strong> ({massBalance.creamDeltaKg >= 0 ? `Excedente +${massBalance.creamDeltaKg}` : `Faltan ${Math.abs(massBalance.creamDeltaKg)}`} kg)
-                      </span>
+                    <div>
+                      Crema natural generada (para Crema/Mantequilla): <strong>{massBalance.creamGeneratedKg.toLocaleString('es-MX')} kg</strong>
                     </div>
                   </div>
                 )}
