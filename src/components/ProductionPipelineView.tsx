@@ -350,6 +350,10 @@ export default function ProductionPipelineView({
           };
         })
       );
+      if (calculatorPrefill.extraNotes) {
+        setBaseNotas(calculatorPrefill.extraNotes);
+        setBaseAlertReason(calculatorPrefill.extraNotes);
+      }
       setFeedback({
         type: 'info',
         text: `Receta "${calculatorPrefill.recipeName}" precargada desde la Calculadora (${calculatorPrefill.baseAmount} ${calculatorPrefill.baseUnit}). Ajusta si pesaste diferente y captura los Lotes de Origen.`

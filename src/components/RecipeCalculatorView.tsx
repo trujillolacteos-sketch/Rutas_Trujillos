@@ -18,7 +18,10 @@ import {
   DollarSign,
   Sliders,
   FileSpreadsheet,
-  ExternalLink
+  ExternalLink,
+  Layers,
+  Package,
+  X
 } from 'lucide-react';
 import {
   RecipesConfigFile,
@@ -26,7 +29,11 @@ import {
   RecipeIngredientSpec,
   RecipeUnit,
   AlertParams,
-  calculateRecipe
+  calculateRecipe,
+  formatScaleDisplay,
+  lookupUnitCost,
+  normalizeName,
+  roundQty
 } from '../lib/recipeEngine';
 
 export interface CalculatorPrefillPayload {
@@ -37,7 +44,27 @@ export interface CalculatorPrefillPayload {
   baseUnit: 'lt' | 'kg';
   expectedOutput: number;
   customCremaNaturalPct?: number;
+  extraNotes?: string;
   ingredients: { nombre: string; cantidad: string; unit: RecipeUnit }[];
+}
+
+interface ExtraIngredientEntry {
+  id: string;
+  name: string;
+  quantity: number;
+  unit: RecipeUnit;
+  reasonPreset: string;
+  reasonDetail: string;
+  fatSwapMode?: 'none' | '100' | '80'; // Only applicable when adding Mantequilla to Mozzarella/Pizzero
+}
+
+interface SelectedBatchPlan {
+  recipeId: string;
+  mode: 'by_base' | 'by_target_output';
+  amountInput: string;
+  customCremaNaturalPct: number;
+  marginPct: string;
+  extras: ExtraIngredientEntry[];
 }
 
 interface RecipeCalculatorViewProps {
@@ -46,7 +73,8 @@ interface RecipeCalculatorViewProps {
   onSendToCapture?: (payload: CalculatorPrefillPayload) => void;
 }
 
-const LINE_GROUPS: { id: RecipeDefinition['familyId']; label: string }[] = [
+const LINE_GROUPS: { id: 'all' | RecipeDefinition['familyId']; label: string }[] = [
+  { id: 'all', label: 'Todas las líneas' },
   { id: 'calientes', label: 'Calientes' },
   { id: 'frios', label: 'Fríos' },
   { id: 'fundidos', label: 'Fundidos' },
@@ -56,6 +84,23 @@ const LINE_GROUPS: { id: RecipeDefinition['familyId']; label: string }[] = [
   { id: 'yogurt', label: 'Yogurt' },
   { id: 'descremado', label: 'Descremado' }
 ];
+
+const JUSTIFICATION_PRESETS = [
+  'Aprovechamiento de excedente / evitar merma',
+  'Requerimiento específico de cliente (pedido especial)',
+  'Ajuste técnico por calidad de leche (acidez / sólidos)',
+  'Saborización / variante de producto',
+  'Otro (especificar)'
+];
+
+function getPresetsForRecipe(recipe: RecipeDefinition): number[] {
+  if (recipe.familyId === 'crema') return [85, 170, 255, 340, 510];
+  if (recipe.familyId === 'mantequilla') return [150, 200, 300, 500];
+  if (recipe.id === 'mozzarella' || recipe.id === 'pizzero' || recipe.id === 'descremado') {
+    return [1000, 2000, 3000, 4000, 5000];
+  }
+  return [100, 200, 300, 500, 1000];
+}
 
 export default function RecipeCalculatorView({
   role,
@@ -76,22 +121,37 @@ export default function RecipeCalculatorView({
   const [syncingSheet, setSyncingSheet] = useState(false);
   const [activeModeView, setActiveModeView] = useState<'calculator' | 'editor'>('calculator');
 
-  // Calculator selection & options
-  const [selectedFamily, setSelectedFamily] = useState<RecipeDefinition['familyId']>('calientes');
-  const [selectedRecipeId, setSelectedRecipeId] = useState<string>('cheddar');
-  const [calcMode, setCalcMode] = useState<'by_base' | 'by_target_output'>('by_base');
-  const [amountInput, setAmountInput] = useState<string>('500');
+  // Multi-product planner state
+  const [filterLine, setFilterLine] = useState<'all' | RecipeDefinition['familyId']>('all');
+  const [availableWholeMilkL, setAvailableWholeMilkL] = useState<string>('');
+  const [selectedPlans, setSelectedPlans] = useState<SelectedBatchPlan[]>([
+    {
+      recipeId: 'cheddar',
+      mode: 'by_base',
+      amountInput: '500',
+      customCremaNaturalPct: 70,
+      marginPct: '25',
+      extras: []
+    }
+  ]);
 
-  // Contextual switches
-  const [includeLechePolvo, setIncludeLechePolvo] = useState(false);
-  const [mantequillaExcedenteKg, setMantequillaExcedenteKg] = useState<string>('0');
-  const [pastaReprocesoKg, setPastaReprocesoKg] = useState<string>('0');
-  const [customCremaNaturalPct, setCustomCremaNaturalPct] = useState<number>(70);
-  const [marginPct, setMarginPct] = useState<string>('25');
-  const [mantequillaConSal, setMantequillaConSal] = useState(true);
-  const [mantequillaConColor, setMantequillaConColor] = useState(true);
-  const [curdWeightKg, setCurdWeightKg] = useState<string>('');
-  const [selectedSaborizantes, setSelectedSaborizantes] = useState<string[]>([]);
+  // Inline "Agregar ingrediente extra" form state (per recipeId)
+  const [addingExtraFor, setAddingExtraFor] = useState<string | null>(null);
+  const [extraForm, setExtraForm] = useState<{
+    name: string;
+    quantity: string;
+    unit: RecipeUnit;
+    reasonPreset: string;
+    reasonDetail: string;
+    fatSwapMode: 'none' | '100' | '80';
+  }>({
+    name: '',
+    quantity: '',
+    unit: 'kg',
+    reasonPreset: JUSTIFICATION_PRESETS[0],
+    reasonDetail: '',
+    fatSwapMode: '100'
+  });
 
   // Editor draft (Admin / Gerencia only)
   const [draftAlertParams, setDraftAlertParams] = useState<AlertParams | null>(null);
@@ -128,76 +188,324 @@ export default function RecipeCalculatorView({
     loadRecipes();
   }, []);
 
-  const recipesInFamily = useMemo(() => {
+  const catalogIngredientNames = useMemo(() => {
+    const names = new Set<string>(Object.keys(costMap));
+    [
+      'Mantequilla (ingrediente)',
+      'Leche en Polvo',
+      'Pasta',
+      'Sal Refinada',
+      'Color',
+      'Jalapeño',
+      'Habanero',
+      'Chipotle',
+      'Jamón',
+      'Nitrato',
+      'Nissin',
+      'Especies Finas Hierbas',
+      'Mermelada Fresa',
+      'Mermelada durazno',
+      'Mermelada Mango',
+      'Mermelada Zarzamora'
+    ].forEach((n) => names.add(n));
+    return Array.from(names)
+      .filter((n) => !/^etiqueta|^bolsa|^tapa|^vaso|^cubeta/i.test(n))
+      .sort((a, b) => a.localeCompare(b));
+  }, [costMap]);
+
+  const recipesById = useMemo(() => {
+    const m: Record<string, RecipeDefinition> = {};
+    (config?.recipes || []).forEach((r) => {
+      m[r.id] = r;
+    });
+    return m;
+  }, [config]);
+
+  const visibleRecipes = useMemo(() => {
     if (!config) return [];
-    return config.recipes.filter((r) => r.familyId === selectedFamily);
-  }, [config, selectedFamily]);
+    if (filterLine === 'all') return config.recipes;
+    return config.recipes.filter((r) => r.familyId === filterLine);
+  }, [config, filterLine]);
 
-  const activeRecipe = useMemo(() => {
-    if (!config) return null;
-    return config.recipes.find((r) => r.id === selectedRecipeId) || recipesInFamily[0] || config.recipes[0] || null;
-  }, [config, selectedRecipeId, recipesInFamily]);
-
-  const handleSelectFamily = (famId: RecipeDefinition['familyId']) => {
-    setSelectedFamily(famId);
-    const list = (config?.recipes || []).filter((r) => r.familyId === famId);
-    if (list.length > 0) {
-      handleSelectRecipe(list[0]);
-    }
+  const toggleProductInPlan = (recipe: RecipeDefinition) => {
+    setSelectedPlans((prev) => {
+      const exists = prev.some((p) => p.recipeId === recipe.id);
+      if (exists) {
+        if (prev.length === 1) return prev; // Keep at least 1 selected
+        return prev.filter((p) => p.recipeId !== recipe.id);
+      }
+      return [
+        ...prev,
+        {
+          recipeId: recipe.id,
+          mode: 'by_base',
+          amountInput: String(recipe.defaultBatchSize || 100),
+          customCremaNaturalPct: recipe.defaultCremaNaturalPct ?? 70,
+          marginPct: '25',
+          extras: []
+        }
+      ];
+    });
   };
 
-  const handleSelectRecipe = (recipe: RecipeDefinition) => {
-    setSelectedRecipeId(recipe.id);
-    setCalcMode('by_base');
-    setAmountInput(String(recipe.defaultBatchSize || 100));
-    setIncludeLechePolvo(false);
-    setMantequillaExcedenteKg('0');
-    setPastaReprocesoKg('0');
-    setCurdWeightKg('');
-    setSelectedSaborizantes([]);
-    if (recipe.defaultCremaNaturalPct !== undefined) {
-      setCustomCremaNaturalPct(recipe.defaultCremaNaturalPct);
-    }
+  const updatePlan = (recipeId: string, patch: Partial<SelectedBatchPlan>) => {
+    setSelectedPlans((prev) => prev.map((p) => (p.recipeId === recipeId ? { ...p, ...patch } : p)));
   };
 
-  const calcResult = useMemo(() => {
-    if (!activeRecipe) return null;
-    return calculateRecipe(
-      activeRecipe,
-      {
-        mode: calcMode,
-        amount: Number(amountInput) || 0,
-        includeLechePolvo,
-        mantequillaExcedenteKg: Number(mantequillaExcedenteKg) || 0,
-        pastaReprocesoKg: Number(pastaReprocesoKg) || 0,
-        customCremaNaturalPct,
-        mantequillaConSal,
-        mantequillaConColor,
-        curdWeightKg: Number(curdWeightKg) || 0,
-        selectedSaborizantes,
-        marginPct: activeRecipe.supportsCustomCreamRatio ? Number(marginPct) || 0 : undefined
-      },
-      costMap
+  const removePlan = (recipeId: string) => {
+    setSelectedPlans((prev) => (prev.length > 1 ? prev.filter((p) => p.recipeId !== recipeId) : prev));
+  };
+
+  const openAddExtra = (recipeId: string) => {
+    setAddingExtraFor(recipeId);
+    setExtraForm({
+      name: '',
+      quantity: '',
+      unit: 'kg',
+      reasonPreset: JUSTIFICATION_PRESETS[0],
+      reasonDetail: '',
+      fatSwapMode: '100'
+    });
+  };
+
+  const confirmAddExtra = (recipe: RecipeDefinition) => {
+    const qty = Number(extraForm.quantity);
+    if (!extraForm.name.trim() || !Number.isFinite(qty) || qty <= 0) {
+      setError('Selecciona un insumo e indica una cantidad mayor a 0.');
+      return;
+    }
+    if (extraForm.reasonPreset === 'Otro (especificar)' && !extraForm.reasonDetail.trim()) {
+      setError('Escribe la justificación para agregar este ingrediente extra.');
+      return;
+    }
+    setError(null);
+    const isButterSwapCandidate =
+      recipe.supportsMantequillaExcedente && normalizeName(extraForm.name).includes('mantequilla');
+    const newEntry: ExtraIngredientEntry = {
+      id: `ext_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      name: extraForm.name.trim(),
+      quantity: qty,
+      unit: extraForm.unit,
+      reasonPreset: extraForm.reasonPreset,
+      reasonDetail: extraForm.reasonDetail.trim(),
+      fatSwapMode: isButterSwapCandidate ? extraForm.fatSwapMode : 'none'
+    };
+    setSelectedPlans((prev) =>
+      prev.map((p) => (p.recipeId === recipe.id ? { ...p, extras: [...p.extras, newEntry] } : p))
     );
-  }, [
-    activeRecipe,
-    calcMode,
-    amountInput,
-    includeLechePolvo,
-    mantequillaExcedenteKg,
-    pastaReprocesoKg,
-    customCremaNaturalPct,
-    mantequillaConSal,
-    mantequillaConColor,
-    curdWeightKg,
-    selectedSaborizantes,
-    marginPct,
-    costMap
-  ]);
+    setAddingExtraFor(null);
+  };
 
-  const handlePrintSheet = () => {
-    if (!activeRecipe || !calcResult) return;
-    const win = window.open('', '_blank', 'width=900,height=1050');
+  const removeExtra = (recipeId: string, extraId: string) => {
+    setSelectedPlans((prev) =>
+      prev.map((p) =>
+        p.recipeId === recipeId ? { ...p, extras: p.extras.filter((e) => e.id !== extraId) } : p
+      )
+    );
+  };
+
+  // Compute detailed results for EVERY selected product (base recipe + justified extras)
+  const computedPlans = useMemo(() => {
+    return selectedPlans
+      .map((plan) => {
+        const recipe = recipesById[plan.recipeId];
+        if (!recipe) return null;
+
+        // Check if any Mantequilla extra requests fat swap against Grasa vegetal
+        let butterSwapReductionKg = 0;
+        for (const ext of plan.extras) {
+          if (recipe.supportsMantequillaExcedente && normalizeName(ext.name).includes('mantequilla')) {
+            if (ext.fatSwapMode === '100') butterSwapReductionKg += ext.quantity;
+            else if (ext.fatSwapMode === '80') butterSwapReductionKg += roundQty(ext.quantity * 0.8, 'kg');
+          }
+        }
+
+        // Base calculation (clean standard formula, NO special switches)
+        const baseRes = calculateRecipe(
+          recipe,
+          {
+            mode: plan.mode,
+            amount: Number(plan.amountInput) || 0,
+            includeLechePolvo: false,
+            mantequillaExcedenteKg: 0,
+            pastaReprocesoKg: 0,
+            customCremaNaturalPct: plan.customCremaNaturalPct,
+            mantequillaConSal: false,
+            mantequillaConColor: false,
+            marginPct: recipe.supportsCustomCreamRatio ? Number(plan.marginPct) || 0 : undefined
+          },
+          costMap
+        );
+
+        // Apply optional Grasa vegetal reduction if user chose swap on Mantequilla extra
+        const mergedItems = baseRes.items.map((it) => {
+          const copy = { ...it, isExtra: false as boolean, extraId: undefined as string | undefined, justification: '' };
+          if (recipe.salPctOfCurd && normalizeName(it.name).includes('sal refinada')) {
+            copy.note = `Ref. piso: ${recipe.salPctOfCurd}% sobre peso real de cuajada`;
+          }
+          if (butterSwapReductionKg > 0 && normalizeName(it.name) === normalizeName('Grasa vegetal')) {
+            const orig = it.quantity;
+            const adj = roundQty(Math.max(0, orig - butterSwapReductionKg), 'kg');
+            copy.quantity = adj;
+            copy.scaleDisplay = formatScaleDisplay(adj, 'kg');
+            copy.estimatedCost = Math.round(adj * it.unitCost * 100) / 100;
+            copy.isAdjusted = true;
+            copy.note = `Descuento automático (-${roundQty(butterSwapReductionKg, 'kg')} kg de ${orig} kg base por Mantequilla excedente)`;
+          }
+          return copy;
+        });
+
+        // Append all justified extra ingredients
+        let extraOutputBonus = 0;
+        const warnings = [...baseRes.warnings];
+        for (const ext of plan.extras) {
+          const uc = lookupUnitCost(ext.name, costMap);
+          const estCost = Math.round(ext.quantity * uc * 100) / 100;
+          const justText = ext.reasonDetail
+            ? `${ext.reasonPreset}: ${ext.reasonDetail}`
+            : ext.reasonPreset;
+          if (normalizeName(ext.name) === 'pasta') {
+            extraOutputBonus += ext.quantity;
+          }
+          mergedItems.push({
+            name: ext.name,
+            quantity: ext.quantity,
+            unit: ext.unit,
+            scaleDisplay: formatScaleDisplay(ext.quantity, ext.unit),
+            required: false,
+            unitCost: uc,
+            estimatedCost: estCost,
+            isAdjusted: true,
+            isExtra: true,
+            extraId: ext.id,
+            justification: justText,
+            note: `EXTRA · ${justText}`
+          });
+        }
+
+        const expectedOutput = Math.round((baseRes.expectedOutput + extraOutputBonus) * 100) / 100;
+        const outputMin = Math.round((baseRes.outputMin + extraOutputBonus) * 100) / 100;
+        const outputMax = Math.round((baseRes.outputMax + extraOutputBonus) * 100) / 100;
+        const totalEstimatedCost = Math.round(mergedItems.reduce((s, it) => s + it.estimatedCost, 0) * 100) / 100;
+        const estimatedCostPerUnit =
+          expectedOutput > 0 ? Math.round((totalEstimatedCost / expectedOutput) * 100) / 100 : 0;
+        const margin = recipe.supportsCustomCreamRatio ? Number(plan.marginPct) || 0 : 0;
+        const suggestedSalePricePerUnit =
+          margin > 0 && estimatedCostPerUnit > 0
+            ? Math.round(estimatedCostPerUnit * (1 + margin / 100) * 100) / 100
+            : undefined;
+
+        return {
+          plan,
+          recipe,
+          result: {
+            ...baseRes,
+            expectedOutput,
+            outputMin,
+            outputMax,
+            items: mergedItems,
+            totalEstimatedCost,
+            estimatedCostPerUnit,
+            suggestedSalePricePerUnit,
+            warnings
+          }
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+  }, [selectedPlans, recipesById, costMap]);
+
+  // Consolidated Warehouse Requisition (when 2+ products selected)
+  const consolidatedWarehouse = useMemo(() => {
+    const map = new Map<
+      string,
+      { name: string; unit: RecipeUnit; totalQty: number; totalCost: number; usedIn: string[]; hasExtras: boolean }
+    >();
+    let grandTotalCost = 0;
+
+    for (const entry of computedPlans) {
+      for (const it of entry.result.items) {
+        if (it.quantity <= 0) continue;
+        const key = `${normalizeName(it.name)}|${it.unit}`;
+        if (!map.has(key)) {
+          map.set(key, {
+            name: it.name,
+            unit: it.unit,
+            totalQty: 0,
+            totalCost: 0,
+            usedIn: [],
+            hasExtras: false
+          });
+        }
+        const cur = map.get(key)!;
+        cur.totalQty += it.quantity;
+        cur.totalCost += it.estimatedCost;
+        if (!cur.usedIn.includes(entry.recipe.nombre)) cur.usedIn.push(entry.recipe.nombre);
+        if (it.isExtra) cur.hasExtras = true;
+        grandTotalCost += it.estimatedCost;
+      }
+    }
+
+    const items = Array.from(map.values()).map((it) => {
+      const q = roundQty(it.totalQty, it.unit);
+      return {
+        ...it,
+        totalQty: q,
+        practicalPieces: it.unit === 'pz' ? Math.ceil(q) : undefined,
+        scaleDisplay: formatScaleDisplay(q, it.unit),
+        totalCost: Math.round(it.totalCost * 100) / 100
+      };
+    });
+
+    return { items, grandTotalCost: Math.round(grandTotalCost * 100) / 100 };
+  }, [computedPlans]);
+
+  // Mass Balance: Whole Milk Available + Descremado Co-products
+  const massBalance = useMemo(() => {
+    let wholeMilkUsedL = 0;
+    let skimMilkGeneratedL = 0;
+    let skimMilkUsedL = 0;
+    let creamGeneratedKg = 0;
+    let creamUsedKg = 0;
+
+    for (const entry of computedPlans) {
+      const { recipe, result } = entry;
+      if (recipe.id === 'descremado') {
+        wholeMilkUsedL += result.baseAmount;
+        creamGeneratedKg += result.expectedOutput;
+        skimMilkGeneratedL += Math.round(result.baseAmount * 0.945 * 10) / 10;
+      } else if (normalizeName(recipe.baseIngredientName) === 'leche entera') {
+        wholeMilkUsedL += result.baseAmount;
+      } else if (normalizeName(recipe.baseIngredientName) === 'leche descremada') {
+        skimMilkUsedL += result.baseAmount;
+      } else if (recipe.familyId === 'mantequilla') {
+        creamUsedKg += result.baseAmount;
+      } else if (recipe.familyId === 'crema') {
+        const cnItem = result.items.find((i) => normalizeName(i.name) === 'crema natural');
+        if (cnItem) creamUsedKg += cnItem.quantity;
+      }
+    }
+
+    const availWhole = Number(availableWholeMilkL) || 0;
+    return {
+      availWhole,
+      wholeMilkUsedL: Math.round(wholeMilkUsedL * 10) / 10,
+      wholeMilkRemainingL: availWhole > 0 ? Math.round((availWhole - wholeMilkUsedL) * 10) / 10 : 0,
+      hasDescremado: skimMilkGeneratedL > 0 || creamGeneratedKg > 0,
+      skimMilkGeneratedL: Math.round(skimMilkGeneratedL * 10) / 10,
+      skimMilkUsedL: Math.round(skimMilkUsedL * 10) / 10,
+      skimMilkDeltaL: Math.round((skimMilkGeneratedL - skimMilkUsedL) * 10) / 10,
+      creamGeneratedKg: Math.round(creamGeneratedKg * 10) / 10,
+      creamUsedKg: Math.round(creamUsedKg * 10) / 10,
+      creamDeltaKg: Math.round((creamGeneratedKg - creamUsedKg) * 10) / 10
+    };
+  }, [computedPlans, availableWholeMilkL]);
+
+  // ============================================================================
+  // INSTITUTIONAL PRINT (1 PAGE PER PRODUCT + CONSOLIDATED REQUISITION IF 2+)
+  // ============================================================================
+  const printInstitutionalPages = (entriesToPrint: typeof computedPlans, includeConsolidated: boolean) => {
+    if (!entriesToPrint.length) return;
+    const win = window.open('', '_blank', 'width=920,height=1050');
     if (!win) return;
 
     const esc = (s: any) =>
@@ -208,67 +516,293 @@ export default function RecipeCalculatorView({
         .replace(/"/g, '&quot;');
 
     const logoUrl = `${window.location.origin}/logo-trujillos.png`;
-    const docCode = activeRecipe.formatoCodigo || 'LT-PRO-00';
     const todayFormatted = new Date().toLocaleDateString('es-MX', {
       day: '2-digit',
       month: '2-digit',
       year: 'numeric'
     });
 
-    // Build active lot notes / options summary
-    const optBadges: string[] = [];
-    if (includeLechePolvo) optBadges.push('Pedido especial: +1% Leche en Polvo');
-    if (Number(mantequillaExcedenteKg) > 0) optBadges.push(`Excedente Mantequilla: ${mantequillaExcedenteKg} kg`);
-    if (Number(pastaReprocesoKg) > 0) optBadges.push(`Pasta reproceso: ${pastaReprocesoKg} kg`);
-    if (activeRecipe.supportsCustomCreamRatio) {
-      optBadges.push(`Proporción pedido: ${customCremaNaturalPct}% Crema Nat. / ${100 - customCremaNaturalPct}% Sabino`);
+    const pagesHtml: string[] = [];
+
+    // Optional Page 1: Consolidated Warehouse Requisition (when printing 2+ products)
+    if (includeConsolidated && entriesToPrint.length > 1) {
+      const consRows = consolidatedWarehouse.items
+        .map(
+          (it) => `
+          <tr>
+            <td class="label-cell">${esc(it.name)}${it.hasExtras ? ' <span class="opt-tag">INCL. EXTRA</span>' : ''}</td>
+            <td style="font-size:6.8pt;color:var(--lt-muted);">${esc(it.usedIn.join(', '))}</td>
+            <td class="text-right mono-val">${esc(it.totalQty)} <span class="unit">${esc(it.unit)}</span></td>
+            <td class="text-right scale-val">${esc(it.scaleDisplay)}${it.practicalPieces ? ` <div class="ing-note">Sug. bodega: ${it.practicalPieces} pz entera(s)</div>` : ''}</td>
+            <td class="input-cell"></td>
+            <td class="input-cell"></td>
+          </tr>`
+        )
+        .join('');
+
+      const productsSummary = entriesToPrint
+        .map((e) => `${e.recipe.nombre} (${e.result.baseAmount} ${e.result.baseUnit} → ~${e.result.expectedOutput} ${e.result.outputUnit})`)
+        .join(' · ');
+
+      pagesHtml.push(`
+        <div class="page-carta">
+          <div>
+            <header class="doc-header">
+              <div class="doc-header__logo"><img class="lt-logo" src="${logoUrl}" alt="Lácteos Trujillos" /></div>
+              <div class="doc-header__title">
+                <div class="doc-header__kicker">Control de Producción · Almacén de Insumos y Trazabilidad</div>
+                <div class="doc-header__main">Requisición Consolidada de Insumos del Turno</div>
+                <div class="doc-header__sub">${entriesToPrint.length} Productos Programados</div>
+              </div>
+              <div class="doc-header__meta">
+                <div class="meta-row"><span class="meta-label">Código:</span><span class="meta-val">LT-PRO-REQ</span></div>
+                <div class="meta-row"><span class="meta-label">Versión:</span><span class="meta-val">02 · 2026</span></div>
+                <div class="meta-row"><span class="meta-label">Formato:</span><span class="meta-val">Carta</span></div>
+                <div class="meta-row"><span class="meta-label">Folio:</span><span class="meta-val folio-val">N.º _______</span></div>
+              </div>
+            </header>
+
+            <div class="meta-strip" style="grid-template-columns: 0.9fr 0.7fr 1.2fr 1fr;">
+              <div class="meta-strip__cell"><span class="meta-strip__label">Fecha:</span><span class="meta-strip__val">${esc(todayFormatted)}</span></div>
+              <div class="meta-strip__cell"><span class="meta-strip__label">Turno:</span><span class="meta-strip__line"></span></div>
+              <div class="meta-strip__cell"><span class="meta-strip__label">Solicitó:</span><span class="meta-strip__line"></span></div>
+              <div class="meta-strip__cell"><span class="meta-strip__label">Surtió Bodega:</span><span class="meta-strip__line"></span></div>
+            </div>
+
+            <div class="check-strip">
+              <div class="check-group">
+                <span class="check-group__title">Productos incluidos:</span>
+                <span style="font-weight:600;color:var(--lt-text);font-size:7pt;">${esc(productsSummary)}</span>
+              </div>
+            </div>
+
+            <div class="form-block">
+              <div class="section-bar">
+                <span>Resumen Total de Insumos a Surtir de Almacén (Suma del Turno)</span>
+                <span class="section-bar__hint">Surtir en bodega y anotar Lote de Origen entregado para trazabilidad</span>
+              </div>
+              <table class="lt-table">
+                <colgroup>
+                  <col style="width:24%"/><col style="width:22%"/><col style="width:12%"/><col style="width:16%"/><col style="width:16%"/><col style="width:10%"/>
+                </colgroup>
+                <thead>
+                  <tr>
+                    <th class="text-left">Insumo / Ingrediente</th>
+                    <th class="text-left">Productos que lo usan</th>
+                    <th>Total Sistema</th>
+                    <th>Total Báscula</th>
+                    <th>Lote Origen <span class="req-tag">(OBLIG.)</span></th>
+                    <th>Surtido ✓</th>
+                  </tr>
+                </thead>
+                <tbody>${consRows}</tbody>
+              </table>
+            </div>
+          </div>
+
+          <div>
+            <div class="signatures">
+              <div class="sig-box"><div class="sig-line">Solicitó · Producción</div><div class="sig-sub">Nombre y firma</div></div>
+              <div class="sig-box"><div class="sig-line">Surtió · Almacén Insumos</div><div class="sig-sub">Nombre y firma</div></div>
+              <div class="sig-box"><div class="sig-line">Autorizó · Supervisión</div><div class="sig-sub">Nombre y firma</div></div>
+            </div>
+            <div class="doc-footer">
+              <span>Lácteos Trujillos · Requisición Consolidada de Producción · Trazabilidad Obligatoria</span>
+              <span>LT-PRO-REQ · Rev. 02 · Pág. 1 de ${entriesToPrint.length + 1}</span>
+            </div>
+          </div>
+        </div>
+      `);
     }
-    if (activeRecipe.supportsSalColorToggle) {
-      optBadges.push(mantequillaConSal ? 'Con Sal' : 'Sin Sal');
-      optBadges.push(mantequillaConColor ? 'Con Color' : 'Sin Color');
-    }
-    if (selectedSaborizantes.length > 0) optBadges.push(`Variante: ${selectedSaborizantes.join(', ')}`);
-    if (Number(curdWeightKg) > 0) optBadges.push(`Sal ajustada a ${curdWeightKg} kg de cuajada`);
 
-    const rowsHtml = calcResult.items
-      .map(
-        (it) => `
-        <tr>
-          <td class="label-cell">
-            ${esc(it.name)}
-            ${!it.required ? '<span class="opt-tag">OPC.</span>' : ''}
-            ${it.note ? `<div class="ing-note">${esc(it.note)}</div>` : ''}
-          </td>
-          <td class="text-right mono-val">${esc(it.quantity)} <span class="unit">${esc(it.unit)}</span></td>
-          <td class="text-right scale-val">${esc(it.scaleDisplay)}</td>
-          <td class="input-cell"></td>
-          <td class="input-cell"></td>
-          <td class="input-cell"></td>
-        </tr>`
-      )
-      .join('');
+    // Individual Institutional Hoja de Tina per product
+    entriesToPrint.forEach((entry, idx) => {
+      const { recipe, plan, result } = entry;
+      const docCode = recipe.formatoCodigo || 'LT-PRO-00';
+      const isDense = result.items.length >= 10;
+      const pageNum = includeConsolidated && entriesToPrint.length > 1 ? idx + 2 : idx + 1;
+      const totalPages = includeConsolidated && entriesToPrint.length > 1 ? entriesToPrint.length + 1 : entriesToPrint.length;
 
-    const extraBlankRows = [1, 2]
-      .map(
-        () => `
-        <tr>
-          <td class="label-cell" style="color:var(--lt-muted);font-weight:500;">Otro insumo / ajuste:</td>
-          <td class="input-cell"></td>
-          <td class="input-cell"></td>
-          <td class="input-cell"></td>
-          <td class="input-cell"></td>
-          <td class="input-cell"></td>
-        </tr>`
-      )
-      .join('');
+      const pills: string[] = [`Receta Estándar v${config?.version || 1}`];
+      if (recipe.supportsCustomCreamRatio) {
+        pills.push(`Proporción pedido: ${plan.customCremaNaturalPct}% Crema Nat. / ${100 - plan.customCremaNaturalPct}% Sabino`);
+      }
+      if (plan.extras.length > 0) {
+        pills.push(`${plan.extras.length} ajuste(s) justificado(s)`);
+      }
 
-    const isDense = calcResult.items.length >= 10;
+      const rowsHtml = result.items
+        .map(
+          (it) => `
+          <tr>
+            <td class="label-cell">
+              ${esc(it.name)}
+              ${it.isExtra ? '<span class="extra-tag">EXTRA</span>' : !it.required ? '<span class="opt-tag">OPC.</span>' : ''}
+              ${it.note ? `<div class="ing-note">${esc(it.note)}</div>` : ''}
+            </td>
+            <td class="text-right mono-val">${esc(it.quantity)} <span class="unit">${esc(it.unit)}</span></td>
+            <td class="text-right scale-val">${esc(it.scaleDisplay)}</td>
+            <td class="input-cell"></td>
+            <td class="input-cell"></td>
+            <td class="input-cell"></td>
+          </tr>`
+        )
+        .join('');
+
+      const extraBlankRows = [1, 2]
+        .map(
+          () => `
+          <tr>
+            <td class="label-cell" style="color:var(--lt-muted);font-weight:500;">Otro insumo / ajuste:</td>
+            <td class="input-cell"></td>
+            <td class="input-cell"></td>
+            <td class="input-cell"></td>
+            <td class="input-cell"></td>
+            <td class="input-cell"></td>
+          </tr>`
+        )
+        .join('');
+
+      const justificationsBlock =
+        plan.extras.length > 0
+          ? `<div class="just-box">
+               <div class="just-box__title">Justificaciones de Ingredientes Extra / Ajustes Autorizados en Este Lote:</div>
+               ${plan.extras
+                 .map(
+                   (e) =>
+                     `<div>• <strong>${esc(e.name)} (${esc(e.quantity)} ${esc(e.unit)}):</strong> ${esc(
+                       e.reasonDetail ? `${e.reasonPreset} — ${e.reasonDetail}` : e.reasonPreset
+                     )}</div>`
+                 )
+                 .join('')}
+             </div>`
+          : '';
+
+      pagesHtml.push(`
+        <div class="page-carta ${isDense ? 'dense' : ''}">
+          <div>
+            <header class="doc-header">
+              <div class="doc-header__logo"><img class="lt-logo" src="${logoUrl}" alt="Lácteos Trujillos" /></div>
+              <div class="doc-header__title">
+                <div class="doc-header__kicker">Control de Producción · Trazabilidad Obligatoria de Lote Origen</div>
+                <div class="doc-header__main">Hoja de Pesado y Dosificación en Tina</div>
+                <div class="doc-header__sub">${esc(recipe.lineaLabel)} · ${esc(recipe.nombre)}</div>
+              </div>
+              <div class="doc-header__meta">
+                <div class="meta-row"><span class="meta-label">Código:</span><span class="meta-val">${esc(docCode)}</span></div>
+                <div class="meta-row"><span class="meta-label">Versión:</span><span class="meta-val">02 · 2026</span></div>
+                <div class="meta-row"><span class="meta-label">Formato:</span><span class="meta-val">Carta</span></div>
+                <div class="meta-row"><span class="meta-label">Folio:</span><span class="meta-val folio-val">N.º _______</span></div>
+              </div>
+            </header>
+
+            <div class="meta-strip" style="grid-template-columns: 0.95fr 0.7fr 1.25fr 0.85fr;">
+              <div class="meta-strip__cell"><span class="meta-strip__label">Fecha:</span><span class="meta-strip__val">${esc(todayFormatted)}</span></div>
+              <div class="meta-strip__cell"><span class="meta-strip__label">Turno:</span><span class="meta-strip__line"></span></div>
+              <div class="meta-strip__cell"><span class="meta-strip__label">Operador:</span><span class="meta-strip__line"></span></div>
+              <div class="meta-strip__cell"><span class="meta-strip__label">Tina N.º:</span><span class="meta-strip__line"></span></div>
+            </div>
+
+            <div class="meta-strip meta-strip--trace" style="grid-template-columns: 1fr 1fr;">
+              <div class="meta-strip__cell"><span class="meta-strip__label">Lote Padre (Leche / Termo / Crema) (*):</span><span class="meta-strip__line"></span></div>
+              <div class="meta-strip__cell"><span class="meta-strip__label">Lote Hijo (Producción Asignado):</span><span class="meta-strip__line"></span></div>
+            </div>
+
+            <div class="check-strip">
+              <div class="check-group">
+                <span class="check-group__title">Origen Base:</span>
+                <span class="cb-item"><span class="cb-box"></span>Rancho / Pipa hoy</span>
+                <span class="cb-item"><span class="cb-box"></span>Termo (día ant.)</span>
+                <span class="cb-item"><span class="cb-box"></span>Descremado (LT-PRO-01)</span>
+              </div>
+              <div class="check-group">${pills.map((b) => `<span class="opt-pill">${esc(b)}</span>`).join('')}</div>
+            </div>
+
+            <div class="form-block">
+              <div class="section-bar">
+                <span>1. Parámetros de Tina, Control de Proceso y Rendimiento Esperado</span>
+                <span class="section-bar__hint">Valores calculados · Completar datos reales al cierre</span>
+              </div>
+              <table class="lt-table">
+                <colgroup><col style="width:21%"/><col style="width:12.3%"/><col style="width:21%"/><col style="width:12.3%"/><col style="width:21%"/><col style="width:12.4%"/></colgroup>
+                <tbody>
+                  <tr>
+                    <td class="label-cell">Materia Prima Base</td>
+                    <td class="prefill-cell">${esc(result.baseAmount.toLocaleString('es-MX'))} ${esc(result.baseUnit)}</td>
+                    <td class="label-cell">Rendimiento Esperado</td>
+                    <td class="prefill-cell">${esc(result.expectedOutput.toLocaleString('es-MX'))} ${esc(result.outputUnit)}</td>
+                    <td class="label-cell">Rango Normal (P15–P85)</td>
+                    <td class="prefill-cell">${esc(result.outputMin)}–${esc(result.outputMax)} ${esc(result.outputUnit)}</td>
+                  </tr>
+                  <tr>
+                    <td class="label-cell">Hora inicio <span class="unit">(hh:mm)</span></td><td class="input-cell"></td>
+                    <td class="label-cell">Hora fin proceso <span class="unit">(hh:mm)</span></td><td class="input-cell"></td>
+                    <td class="label-cell">Temp. proceso <span class="unit">(°C)</span></td><td class="input-cell"></td>
+                  </tr>
+                  <tr>
+                    <td class="label-cell">pH / Acidez final</td><td class="input-cell"></td>
+                    <td class="label-cell">Obtenido Real <span class="unit">(${esc(result.outputUnit)})</span></td><td class="input-cell"></td>
+                    <td class="label-cell">Suero / Merma <span class="unit">(L / kg)</span></td><td class="input-cell"></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div class="form-block">
+              <div class="section-bar">
+                <span>2. Dosificación de Insumos y Trazabilidad Obligatoria por Lote de Origen</span>
+                <span class="section-bar__hint">Verificar unidad en báscula (g / mL / pz) · Registrar Lote de Origen en cada insumo</span>
+              </div>
+              <table class="lt-table">
+                <colgroup>
+                  <col style="width:28%"/><col style="width:13%"/><col style="width:15%"/><col style="width:18%"/><col style="width:14%"/><col style="width:12%"/>
+                </colgroup>
+                <thead>
+                  <tr>
+                    <th class="text-left">Insumo / Ingrediente</th>
+                    <th>Captura Sistema</th>
+                    <th>Pesar en Báscula</th>
+                    <th>Lote Origen <span class="req-tag">(OBLIG.)</span></th>
+                    <th>Proveedor</th>
+                    <th>Peso Real</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${rowsHtml}
+                  ${extraBlankRows}
+                </tbody>
+              </table>
+            </div>
+
+            ${justificationsBlock}
+
+            <div class="obs-box">
+              <div class="obs-box__label">Observaciones / Control de Acidez, Salado, Textura o Desviaciones:</div>
+              <div class="obs-line"></div>
+              <div class="obs-line"></div>
+            </div>
+          </div>
+
+          <div>
+            <div class="signatures">
+              <div class="sig-box"><div class="sig-line">Elaboró · Operador de Línea</div><div class="sig-sub">Nombre y firma</div></div>
+              <div class="sig-box"><div class="sig-line">Recibió · Cámara / Empaque</div><div class="sig-sub">Nombre y firma</div></div>
+              <div class="sig-box"><div class="sig-line">Revisó · Supervisor / Calidad</div><div class="sig-sub">Nombre y firma</div></div>
+            </div>
+            <div class="doc-footer">
+              <span>Lácteos Trujillos · ${esc(recipe.lineaLabel)} (${esc(recipe.nombre)}) · Trazabilidad Obligatoria</span>
+              <span>${esc(docCode)} · Rev. 02 · Pág. ${pageNum} de ${totalPages}</span>
+            </div>
+          </div>
+        </div>
+      `);
+    });
 
     win.document.write(`<!DOCTYPE html>
 <html lang="es">
 <head>
   <meta charset="UTF-8" />
-  <title>${esc(docCode)} · Hoja de Tina — ${esc(activeRecipe.nombre)}</title>
+  <title>Hojas de Tina Institucionales — Lácteos Trujillos</title>
   <style>
     :root {
       --lt-primary: #1B4332;
@@ -293,23 +827,8 @@ export default function RecipeCalculatorView({
       line-height: 1.24;
       font-variant-numeric: tabular-nums;
     }
-    .toolbar {
-      max-width: 8.5in;
-      margin: 12px auto 0 auto;
-      display: flex;
-      justify-content: flex-end;
-      gap: 8px;
-    }
-    .toolbar button {
-      background: var(--lt-primary);
-      color: #fff;
-      border: none;
-      padding: 7px 14px;
-      border-radius: 6px;
-      font-size: 12px;
-      font-weight: 700;
-      cursor: pointer;
-    }
+    .toolbar { max-width: 8.5in; margin: 12px auto 0 auto; display: flex; justify-content: flex-end; gap: 8px; }
+    .toolbar button { background: var(--lt-primary); color: #fff; border: none; padding: 7px 14px; border-radius: 6px; font-size: 12px; font-weight: 700; cursor: pointer; }
     .toolbar button.sec { background: #475569; }
     .page-carta {
       width: 8.5in;
@@ -321,321 +840,86 @@ export default function RecipeCalculatorView({
       flex-direction: column;
       justify-content: space-between;
       box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14);
+      page-break-after: always;
     }
+    .page-carta:last-child { page-break-after: auto; }
     @media print {
       html, body { background: var(--lt-white); }
       .toolbar { display: none !important; }
       .page-carta { margin: 0; box-shadow: none; height: 11in; overflow: hidden; }
     }
-    .doc-header {
-      display: grid;
-      grid-template-columns: 1.65in 1fr 1.65in;
-      border: 1.2px solid var(--lt-border-strong);
-      border-top: 3.5px solid var(--lt-primary);
-      margin-bottom: 5px;
-      background: var(--lt-white);
-    }
-    .doc-header__logo {
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      padding: 4px 8px;
-      border-right: 1px solid var(--lt-border-strong);
-    }
+    .doc-header { display: grid; grid-template-columns: 1.65in 1fr 1.65in; border: 1.2px solid var(--lt-border-strong); border-top: 3.5px solid var(--lt-primary); margin-bottom: 5px; background: var(--lt-white); }
+    .doc-header__logo { display: flex; align-items: center; justify-content: center; padding: 4px 8px; border-right: 1px solid var(--lt-border-strong); }
     .doc-header__logo img { max-width: 100%; max-height: 54px; object-fit: contain; }
-    .doc-header__title {
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      text-align: center;
-      padding: 4px 10px;
-      border-right: 1px solid var(--lt-border-strong);
-    }
-    .doc-header__kicker {
-      font-size: 6.3pt;
-      font-weight: 700;
-      letter-spacing: 0.09em;
-      text-transform: uppercase;
-      color: var(--lt-secondary);
-      margin-bottom: 2px;
-    }
-    .doc-header__main {
-      font-size: 10.6pt;
-      font-weight: 800;
-      letter-spacing: 0.03em;
-      text-transform: uppercase;
-      color: var(--lt-primary);
-      line-height: 1.12;
-    }
-    .doc-header__sub {
-      font-size: 8.4pt;
-      font-weight: 700;
-      text-transform: uppercase;
-      color: var(--lt-text);
-      margin-top: 2px;
-      letter-spacing: 0.03em;
-    }
+    .doc-header__title { display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 4px 10px; border-right: 1px solid var(--lt-border-strong); }
+    .doc-header__kicker { font-size: 6.3pt; font-weight: 700; letter-spacing: 0.09em; text-transform: uppercase; color: var(--lt-secondary); margin-bottom: 2px; }
+    .doc-header__main { font-size: 10.6pt; font-weight: 800; letter-spacing: 0.03em; text-transform: uppercase; color: var(--lt-primary); line-height: 1.12; }
+    .doc-header__sub { font-size: 8.4pt; font-weight: 700; text-transform: uppercase; color: var(--lt-text); margin-top: 2px; letter-spacing: 0.03em; }
     .doc-header__meta { display: flex; flex-direction: column; justify-content: center; font-size: 7pt; }
-    .meta-row {
-      display: grid;
-      grid-template-columns: 54px 1fr;
-      border-bottom: 0.6px solid var(--lt-border-light);
-      padding: 2px 6px;
-    }
+    .meta-row { display: grid; grid-template-columns: 54px 1fr; border-bottom: 0.6px solid var(--lt-border-light); padding: 2px 6px; }
     .meta-row:last-child { border-bottom: none; }
     .meta-label { font-weight: 700; color: var(--lt-primary); }
     .meta-val { text-align: right; font-weight: 600; color: var(--lt-text); }
     .folio-val { color: #8B2635; font-weight: 800; letter-spacing: 0.05em; }
-
-    .meta-strip {
-      display: grid;
-      border: 1px solid var(--lt-border-strong);
-      margin-bottom: 5px;
-      background: var(--lt-tint-alt);
-    }
+    .meta-strip { display: grid; border: 1px solid var(--lt-border-strong); margin-bottom: 5px; background: var(--lt-tint-alt); }
     .meta-strip--trace { background: var(--lt-tint-warm); }
-    .meta-strip__cell {
-      display: flex;
-      align-items: center;
-      gap: 5px;
-      padding: 3.5px 7px;
-      border-right: 0.8px solid var(--lt-border);
-      font-size: 7.7pt;
-    }
+    .meta-strip__cell { display: flex; align-items: center; gap: 5px; padding: 3.5px 7px; border-right: 0.8px solid var(--lt-border); font-size: 7.7pt; }
     .meta-strip__cell:last-child { border-right: none; }
-    .meta-strip__label {
-      font-weight: 700;
-      color: var(--lt-primary);
-      white-space: nowrap;
-      text-transform: uppercase;
-      font-size: 6.8pt;
-      letter-spacing: 0.02em;
-    }
+    .meta-strip__label { font-weight: 700; color: var(--lt-primary); white-space: nowrap; text-transform: uppercase; font-size: 6.8pt; letter-spacing: 0.02em; }
     .meta-strip__val { font-weight: 700; color: var(--lt-text); }
     .meta-strip__line { flex: 1; border-bottom: 0.8px solid var(--lt-border); min-height: 11px; }
-
-    .check-strip {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      flex-wrap: wrap;
-      gap: 8px;
-      border: 1px solid var(--lt-border-strong);
-      background: var(--lt-tint);
-      padding: 3.5px 8px;
-      margin-bottom: 5px;
-      font-size: 7.4pt;
-    }
+    .check-strip { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; border: 1px solid var(--lt-border-strong); background: var(--lt-tint); padding: 3.5px 8px; margin-bottom: 5px; font-size: 7.4pt; }
     .check-group { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
     .check-group__title { font-weight: 800; color: var(--lt-primary); text-transform: uppercase; font-size: 6.8pt; letter-spacing: 0.03em; }
     .cb-item { display: inline-flex; align-items: center; gap: 4px; font-weight: 600; }
     .cb-box { display: inline-block; width: 10px; height: 10px; border: 1px solid var(--lt-primary); background: var(--lt-white); flex-shrink: 0; }
-    .opt-pill {
-      display: inline-block;
-      background: var(--lt-white);
-      border: 0.8px solid var(--lt-primary);
-      color: var(--lt-primary);
-      padding: 1px 6px;
-      font-size: 6.8pt;
-      font-weight: 700;
-    }
-
+    .opt-pill { display: inline-block; background: var(--lt-white); border: 0.8px solid var(--lt-primary); color: var(--lt-primary); padding: 1px 6px; font-size: 6.8pt; font-weight: 700; }
     .form-block { margin-bottom: 5px; }
-    .section-bar {
-      background: var(--lt-primary);
-      color: var(--lt-white);
-      font-size: 7.4pt;
-      font-weight: 700;
-      text-transform: uppercase;
-      letter-spacing: 0.05em;
-      padding: 3.2px 7px;
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-    }
-    .section-bar__hint { font-size: 6.5pt; font-weight: 500; text-transform: none; letter-spacing: 0.01em; opacity: 0.92; }
-
+    .section-bar { background: var(--lt-primary); color: var(--lt-white); font-size: 7.4pt; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; padding: 3.2px 7px; display: flex; justify-content: space-between; align-items: center; }
+    .section-bar__hint { font-size: 6.5pt; font-weight: 500; text-transform: none; opacity: 0.92; }
     table.lt-table { width: 100%; border-collapse: collapse; border: 1px solid var(--lt-border-strong); table-layout: fixed; }
     table.lt-table th, table.lt-table td { border: 0.65px solid var(--lt-border); padding: 2.5px 5px; vertical-align: middle; }
-    table.lt-table thead th {
-      background: var(--lt-tint);
-      color: var(--lt-primary);
-      font-size: 6.7pt;
-      font-weight: 800;
-      text-transform: uppercase;
-      letter-spacing: 0.02em;
-      text-align: center;
-      padding: 3.5px 4px;
-      border-bottom: 1px solid var(--lt-border-strong);
-    }
+    table.lt-table thead th { background: var(--lt-tint); color: var(--lt-primary); font-size: 6.7pt; font-weight: 800; text-transform: uppercase; text-align: center; padding: 3.5px 4px; border-bottom: 1px solid var(--lt-border-strong); }
     table.lt-table th.text-left { text-align: left; }
-    table.lt-table td.label-cell { background: var(--lt-tint-alt); font-weight: 700; color: var(--lt-text); font-size: ${isDense ? '7.2pt' : '7.6pt'}; }
+    table.lt-table td.label-cell { background: var(--lt-tint-alt); font-weight: 700; color: var(--lt-text); font-size: 7.5pt; }
+    .dense table.lt-table td.label-cell { font-size: 7pt; padding: 1.8px 4px; }
     table.lt-table td.prefill-cell { background: var(--lt-white); font-weight: 800; color: var(--lt-primary); font-size: 8pt; text-align: center; }
-    table.lt-table td.input-cell { background: var(--lt-white); height: ${isDense ? '18px' : '21px'}; }
+    table.lt-table td.input-cell { background: var(--lt-white); height: 20px; }
+    .dense table.lt-table td.input-cell { height: 16.5px; }
     table.lt-table td.text-right { text-align: right; }
-    table.lt-table td.mono-val { font-family: Consolas, 'Courier New', monospace; font-weight: 700; font-size: ${isDense ? '7.4pt' : '7.9pt'}; background: var(--lt-white); }
-    table.lt-table td.scale-val { font-weight: 800; color: var(--lt-primary); background: var(--lt-tint); font-size: ${isDense ? '7.8pt' : '8.4pt'}; }
-    .unit { color: var(--lt-muted); font-size: 6.6pt; font-weight: 600; }
+    table.lt-table td.mono-val { font-family: Consolas, 'Courier New', monospace; font-weight: 700; font-size: 7.6pt; background: var(--lt-white); }
+    table.lt-table td.scale-val { font-weight: 800; color: var(--lt-primary); background: var(--lt-tint); font-size: 8.2pt; }
+    .dense table.lt-table td.scale-val { font-size: 7.5pt; }
+    .unit { color: var(--lt-muted); font-size: 6.5pt; font-weight: 600; }
     .req-tag { color: #9B1C1C; font-weight: 800; font-size: 6.3pt; }
     .opt-tag { display: inline-block; margin-left: 4px; padding: 0 3px; font-size: 5.8pt; font-weight: 700; color: var(--lt-secondary); border: 0.6px solid var(--lt-border); background: var(--lt-white); }
-    .ing-note { font-size: 6.2pt; font-weight: 400; color: var(--lt-muted); margin-top: 1px; }
-
+    .extra-tag { display: inline-block; margin-left: 4px; padding: 0 4px; font-size: 5.8pt; font-weight: 800; color: #92400E; border: 0.6px solid #D97706; background: #FEF3C7; }
+    .ing-note { font-size: 6.1pt; font-weight: 400; color: var(--lt-muted); margin-top: 1px; }
+    .just-box { border: 1px solid #D97706; background: #FFFBEB; padding: 4px 7px; margin-bottom: 5px; font-size: 7pt; color: #78350F; line-height: 1.35; }
+    .just-box__title { font-weight: 800; text-transform: uppercase; font-size: 6.5pt; margin-bottom: 2px; color: #92400E; }
     .obs-box { border: 1px solid var(--lt-border-strong); padding: 3.5px 7px 5px 7px; margin-bottom: 5px; }
     .obs-box__label { font-size: 6.8pt; font-weight: 700; color: var(--lt-primary); text-transform: uppercase; letter-spacing: 0.04em; margin-bottom: 3px; }
     .obs-line { border-bottom: 0.6px dotted var(--lt-border); height: 13px; }
-
     .signatures { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 18px; margin-top: 4px; }
-    .sig-box { text-align: center; padding-top: 18px; }
+    .sig-box { text-align: center; padding-top: 16px; }
     .sig-line { border-top: 0.9px solid var(--lt-primary); padding-top: 2.5px; font-size: 7pt; font-weight: 700; color: var(--lt-primary); text-transform: uppercase; letter-spacing: 0.03em; }
     .sig-sub { font-size: 6.3pt; color: var(--lt-muted); }
-    .doc-footer {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      font-size: 6.3pt;
-      color: var(--lt-muted);
-      border-top: 0.6px solid var(--lt-border-light);
-      padding-top: 3px;
-      margin-top: 4px;
-    }
+    .doc-footer { display: flex; justify-content: space-between; align-items: center; font-size: 6.3pt; color: var(--lt-muted); border-top: 0.6px solid var(--lt-border-light); padding-top: 3px; margin-top: 4px; }
   </style>
 </head>
 <body>
   <div class="toolbar">
-    <button type="button" onclick="window.print()">Imprimir Hoja de Tina (Carta)</button>
+    <button type="button" onclick="window.print()">Imprimir (${pagesHtml.length} hoja${pagesHtml.length === 1 ? '' : 's'} Carta)</button>
     <button type="button" class="sec" onclick="window.close()">Cerrar</button>
   </div>
-  <div class="page-carta">
-    <div>
-      <header class="doc-header">
-        <div class="doc-header__logo">
-          <img id="lt-logo" src="${logoUrl}" alt="Lácteos Trujillos" />
-        </div>
-        <div class="doc-header__title">
-          <div class="doc-header__kicker">Control de Producción · Trazabilidad Obligatoria de Lote Origen</div>
-          <div class="doc-header__main">Hoja de Pesado y Dosificación en Tina</div>
-          <div class="doc-header__sub">${esc(activeRecipe.lineaLabel)} · ${esc(activeRecipe.nombre)}</div>
-        </div>
-        <div class="doc-header__meta">
-          <div class="meta-row"><span class="meta-label">Código:</span><span class="meta-val">${esc(docCode)}</span></div>
-          <div class="meta-row"><span class="meta-label">Versión:</span><span class="meta-val">02 · 2026</span></div>
-          <div class="meta-row"><span class="meta-label">Formato:</span><span class="meta-val">Carta</span></div>
-          <div class="meta-row"><span class="meta-label">Folio:</span><span class="meta-val folio-val">N.º _______</span></div>
-        </div>
-      </header>
-
-      <div class="meta-strip" style="grid-template-columns: 0.95fr 0.7fr 1.25fr 0.85fr;">
-        <div class="meta-strip__cell"><span class="meta-strip__label">Fecha:</span><span class="meta-strip__val">${esc(todayFormatted)}</span></div>
-        <div class="meta-strip__cell"><span class="meta-strip__label">Turno:</span><span class="meta-strip__line"></span></div>
-        <div class="meta-strip__cell"><span class="meta-strip__label">Operador:</span><span class="meta-strip__line"></span></div>
-        <div class="meta-strip__cell"><span class="meta-strip__label">Tina N.º:</span><span class="meta-strip__line"></span></div>
-      </div>
-
-      <div class="meta-strip meta-strip--trace" style="grid-template-columns: 1fr 1fr;">
-        <div class="meta-strip__cell"><span class="meta-strip__label">Lote Padre (Leche / Termo / Crema) (*):</span><span class="meta-strip__line"></span></div>
-        <div class="meta-strip__cell"><span class="meta-strip__label">Lote Hijo (Producción Asignado):</span><span class="meta-strip__line"></span></div>
-      </div>
-
-      <div class="check-strip">
-        <div class="check-group">
-          <span class="check-group__title">Origen Base:</span>
-          <span class="cb-item"><span class="cb-box"></span>Rancho / Pipa hoy</span>
-          <span class="cb-item"><span class="cb-box"></span>Termo (día ant.)</span>
-          <span class="cb-item"><span class="cb-box"></span>Descremado (LT-PRO-01)</span>
-        </div>
-        ${
-          optBadges.length > 0
-            ? `<div class="check-group">${optBadges.map((b) => `<span class="opt-pill">${esc(b)}</span>`).join('')}</div>`
-            : `<div class="check-group"><span class="opt-pill">Receta Estándar v${config?.version || 1}</span></div>`
-        }
-      </div>
-
-      <div class="form-block">
-        <div class="section-bar">
-          <span>1. Parámetros de Tina, Control de Proceso y Rendimiento Esperado</span>
-          <span class="section-bar__hint">Valores calculados por Calculadora Oficial · Completar datos reales al cierre</span>
-        </div>
-        <table class="lt-table">
-          <colgroup><col style="width:21%"/><col style="width:12.3%"/><col style="width:21%"/><col style="width:12.3%"/><col style="width:21%"/><col style="width:12.4%"/></colgroup>
-          <tbody>
-            <tr>
-              <td class="label-cell">Materia Prima Base</td>
-              <td class="prefill-cell">${esc(calcResult.baseAmount.toLocaleString('es-MX'))} ${esc(calcResult.baseUnit)}</td>
-              <td class="label-cell">Rendimiento Esperado</td>
-              <td class="prefill-cell">${esc(calcResult.expectedOutput.toLocaleString('es-MX'))} ${esc(calcResult.outputUnit)}</td>
-              <td class="label-cell">Rango Normal (P15–P85)</td>
-              <td class="prefill-cell">${esc(calcResult.outputMin)}–${esc(calcResult.outputMax)} ${esc(calcResult.outputUnit)}</td>
-            </tr>
-            <tr>
-              <td class="label-cell">Hora inicio <span class="unit">(hh:mm)</span></td><td class="input-cell"></td>
-              <td class="label-cell">Hora fin proceso <span class="unit">(hh:mm)</span></td><td class="input-cell"></td>
-              <td class="label-cell">Temp. proceso <span class="unit">(°C)</span></td><td class="input-cell"></td>
-            </tr>
-            <tr>
-              <td class="label-cell">pH / Acidez final</td><td class="input-cell"></td>
-              <td class="label-cell">Obtenido Real <span class="unit">(${esc(calcResult.outputUnit)})</span></td><td class="input-cell"></td>
-              <td class="label-cell">Suero / Merma <span class="unit">(L / kg)</span></td><td class="input-cell"></td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-
-      <div class="form-block">
-        <div class="section-bar">
-          <span>2. Dosificación de Insumos y Trazabilidad Obligatoria por Lote de Origen</span>
-          <span class="section-bar__hint">Verificar unidad en báscula (g / mL / pz) · Registrar Lote de Origen en cada insumo utilizado</span>
-        </div>
-        <table class="lt-table">
-          <colgroup>
-            <col style="width:28%"/><col style="width:13%"/><col style="width:15%"/><col style="width:18%"/><col style="width:14%"/><col style="width:12%"/>
-          </colgroup>
-          <thead>
-            <tr>
-              <th class="text-left">Insumo / Ingrediente</th>
-              <th>Captura Sistema</th>
-              <th>Pesar en Báscula</th>
-              <th>Lote Origen <span class="req-tag">(OBLIG.)</span></th>
-              <th>Proveedor</th>
-              <th>Peso Real</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${rowsHtml}
-            ${extraBlankRows}
-          </tbody>
-        </table>
-      </div>
-
-      <div class="obs-box">
-        <div class="obs-box__label">Observaciones / Ajustes de Acidez, Salado, Textura o Desviaciones Autorizadas:</div>
-        <div class="obs-line"></div>
-        <div class="obs-line"></div>
-        <div class="obs-line"></div>
-      </div>
-    </div>
-
-    <div>
-      <div class="signatures">
-        <div class="sig-box"><div class="sig-line">Elaboró · Operador de Línea</div><div class="sig-sub">Nombre y firma</div></div>
-        <div class="sig-box"><div class="sig-line">Recibió · Cámara / Empaque</div><div class="sig-sub">Nombre y firma</div></div>
-        <div class="sig-box"><div class="sig-line">Revisó · Supervisor / Calidad</div><div class="sig-sub">Nombre y firma</div></div>
-      </div>
-      <div class="doc-footer">
-        <span>Lácteos Trujillos · ${esc(activeRecipe.lineaLabel)} (${esc(activeRecipe.nombre)}) · Trazabilidad Obligatoria</span>
-        <span>${esc(docCode)} · Rev. 02 · Hoja de Tina</span>
-      </div>
-    </div>
-  </div>
+  ${pagesHtml.join('\n')}
   <script>
     window.addEventListener('load', function () {
-      var img = document.getElementById('lt-logo');
-      if (!img || img.complete) {
-        setTimeout(function () { window.print(); }, 150);
-      } else {
-        img.onload = function () { setTimeout(function () { window.print(); }, 150); };
-        img.onerror = function () { setTimeout(function () { window.print(); }, 150); };
-      }
+      var imgs = Array.from(document.querySelectorAll('img.lt-logo'));
+      var pending = imgs.filter(function(i){ return !i.complete; }).length;
+      if (pending === 0) { setTimeout(function () { window.print(); }, 180); return; }
+      var done = function() { pending--; if (pending <= 0) setTimeout(function () { window.print(); }, 180); };
+      imgs.forEach(function(i){ if (!i.complete) { i.onload = done; i.onerror = done; } });
     });
   </script>
 </body>
@@ -643,16 +927,14 @@ export default function RecipeCalculatorView({
     win.document.close();
   };
 
-  const handleSendToProduction = () => {
-    if (!activeRecipe || !calcResult || !onSendToCapture) return;
-    // Exclude base milk/cream line from ingredients list (handled by milk/cream field in pipeline)
-    const baseNorm = activeRecipe.baseIngredientName.toLowerCase();
-    const insumoRows = calcResult.items
+  const handleSendSingleToProduction = (entry: (typeof computedPlans)[number]) => {
+    if (!onSendToCapture) return;
+    const { recipe, plan, result } = entry;
+    const baseNorm = recipe.baseIngredientName.toLowerCase();
+    const insumoRows = result.items
       .filter((it) => {
-        if (activeRecipe.familyId === 'crema') {
-          return true; // Crema needs Crema natural, Sabino and Dioxido in capture
-        }
-        return it.name.toLowerCase() !== baseNorm;
+        if (recipe.familyId === 'crema') return true;
+        return it.name.toLowerCase() !== baseNorm || it.isExtra;
       })
       .map((it) => ({
         nombre: it.name,
@@ -660,14 +942,27 @@ export default function RecipeCalculatorView({
         unit: it.unit
       }));
 
+    const extraNotes =
+      plan.extras.length > 0
+        ? plan.extras
+            .map(
+              (e) =>
+                `[EXTRA CALCULADORA: ${e.name} ${e.quantity} ${e.unit} — ${
+                  e.reasonDetail ? `${e.reasonPreset}: ${e.reasonDetail}` : e.reasonPreset
+                }]`
+            )
+            .join(' | ')
+        : undefined;
+
     onSendToCapture({
-      recipeId: activeRecipe.id,
-      recipeName: activeRecipe.nombre,
-      familyId: activeRecipe.familyId,
-      baseAmount: calcResult.baseAmount,
-      baseUnit: calcResult.baseUnit,
-      expectedOutput: calcResult.expectedOutput,
-      customCremaNaturalPct: activeRecipe.supportsCustomCreamRatio ? customCremaNaturalPct : undefined,
+      recipeId: recipe.id,
+      recipeName: recipe.nombre,
+      familyId: recipe.familyId,
+      baseAmount: result.baseAmount,
+      baseUnit: result.baseUnit,
+      expectedOutput: result.expectedOutput,
+      customCremaNaturalPct: recipe.supportsCustomCreamRatio ? plan.customCremaNaturalPct : undefined,
+      extraNotes,
       ingredients: insumoRows
     });
   };
@@ -749,16 +1044,6 @@ export default function RecipeCalculatorView({
     }
   };
 
-  const presets = useMemo(() => {
-    if (!activeRecipe) return [];
-    if (activeRecipe.familyId === 'crema') return [85, 170, 255, 340, 510];
-    if (activeRecipe.familyId === 'mantequilla') return [150, 200, 300, 500];
-    if (activeRecipe.id === 'mozzarella' || activeRecipe.id === 'pizzero' || activeRecipe.id === 'descremado') {
-      return [1000, 2000, 3000, 4000, 5000];
-    }
-    return [100, 200, 300, 500, 1000];
-  }, [activeRecipe]);
-
   if (loading) {
     return (
       <div className="p-8 flex items-center justify-center gap-3 text-slate-500">
@@ -777,21 +1062,23 @@ export default function RecipeCalculatorView({
             <Calculator className="w-6 h-6" />
           </div>
           <div>
-            <h1 className="text-xl font-bold text-slate-900">Calculadora de Recetas y Dosificación</h1>
+            <h1 className="text-xl font-bold text-slate-900">Calculadora de Recetas y Planeación de Base</h1>
             <p className="text-sm text-slate-500">
-              Calcula ingredientes exactos en doble unidad (sistema + báscula), cotiza Crema a Pedido y prellena la captura de producción sin alterar el costeo.
+              Selecciona uno o varios productos al mismo tiempo para planear la materia prima del turno, consolidar bodega y agregar ajustes justificados.
             </p>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {activeModeView === 'calculator' && calcResult && (
+          {activeModeView === 'calculator' && computedPlans.length > 0 && (
             <button
-              onClick={handlePrintSheet}
-              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 text-sm font-medium transition"
+              onClick={() => printInstitutionalPages(computedPlans, computedPlans.length > 1)}
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-emerald-700 bg-[#1B4332] text-white hover:bg-emerald-900 text-sm font-semibold transition shadow-sm"
             >
               <Printer className="w-4 h-4" />
-              Imprimir Hoja Tina
+              {computedPlans.length > 1
+                ? `Imprimir Paquete (${computedPlans.length + 1} hojas)`
+                : 'Imprimir Hoja Tina'}
             </button>
           )}
           {canEditRecipesAndAlerts && sheetUrl && (
@@ -820,7 +1107,7 @@ export default function RecipeCalculatorView({
             <button
               onClick={() => {
                 if (activeModeView === 'calculator') {
-                  if (activeRecipe) setEditorRecipeId(activeRecipe.id);
+                  if (computedPlans[0]) setEditorRecipeId(computedPlans[0].recipe.id);
                   setActiveModeView('editor');
                 } else {
                   setActiveModeView('calculator');
@@ -840,9 +1127,14 @@ export default function RecipeCalculatorView({
       </div>
 
       {error && (
-        <div className="bg-red-50 border border-red-200 text-red-700 rounded-xl px-4 py-3 text-sm flex items-center gap-2">
-          <AlertTriangle className="w-4 h-4 shrink-0" />
-          <span>{error}</span>
+        <div className="bg-red-50 border border-red-200 text-red-700 rounded-xl px-4 py-3 text-sm flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>{error}</span>
+          </div>
+          <button onClick={() => setError(null)} className="p-1 hover:bg-red-100 rounded">
+            <X className="w-4 h-4" />
+          </button>
         </div>
       )}
       {feedback && (
@@ -853,459 +1145,632 @@ export default function RecipeCalculatorView({
       )}
 
       {/* ================================================================ */}
-      {/* MODO 1: CALCULADORA DE RECETAS                                   */}
+      {/* MODO 1: CALCULADORA MULTI-PRODUCTO                               */}
       {/* ================================================================ */}
-      {activeModeView === 'calculator' && activeRecipe && calcResult && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-          {/* LEFT: SELECTORS & OPTIONS */}
-          <div className="lg:col-span-5 space-y-4">
-            {/* Selector de Línea */}
-            <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-3">
-              <div className="text-xs font-bold uppercase tracking-wider text-slate-500">1. Línea de Producción</div>
-              <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-2 gap-2">
-                {LINE_GROUPS.map((g) => (
+      {activeModeView === 'calculator' && config && (
+        <div className="space-y-5">
+          {/* SELECTOR MULTI-PRODUCTO + BALANCE DE LECHE DEL TURNO */}
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-4">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div>
+                <div className="text-xs font-bold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
+                  <Layers className="w-3.5 h-3.5 text-emerald-600" />
+                  1. Selecciona uno, dos o más productos a producir hoy ({selectedPlans.length} seleccionado{selectedPlans.length === 1 ? '' : 's'})
+                </div>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Puedes combinar quesos de la misma línea o de varias líneas a la vez (incluyendo Descremado + Mozzarella + Crema).
+                </p>
+              </div>
+
+              {/* Balance opcional de leche entera disponible */}
+              <div className="flex items-center gap-2 bg-sky-50 border border-sky-200 rounded-xl px-3 py-2">
+                <label className="text-xs font-bold text-sky-900 whitespace-nowrap">Leche entera disponible (opc.):</label>
+                <input
+                  type="number"
+                  min="0"
+                  step="50"
+                  placeholder="Ej. 2000"
+                  value={availableWholeMilkL}
+                  onChange={(e) => setAvailableWholeMilkL(e.target.value)}
+                  className="w-24 px-2 py-1 rounded-lg border border-sky-300 bg-white text-sm font-bold text-right text-slate-900"
+                />
+                <span className="text-xs font-bold text-sky-800">L</span>
+              </div>
+            </div>
+
+            {/* Filtro por línea */}
+            <div className="flex flex-wrap gap-1.5">
+              {LINE_GROUPS.map((g) => (
+                <button
+                  key={g.id}
+                  onClick={() => setFilterLine(g.id)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition ${
+                    filterLine === g.id
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  {g.label}
+                </button>
+              ))}
+            </div>
+
+            {/* Pills multi-selección de productos */}
+            <div className="flex flex-wrap gap-2 pt-2 border-t border-slate-100">
+              {visibleRecipes.map((r) => {
+                const isSelected = selectedPlans.some((p) => p.recipeId === r.id);
+                return (
                   <button
-                    key={g.id}
-                    onClick={() => handleSelectFamily(g.id)}
-                    className={`px-3 py-2 rounded-xl text-xs font-semibold text-left border transition ${
-                      selectedFamily === g.id
+                    key={r.id}
+                    type="button"
+                    onClick={() => toggleProductInPlan(r)}
+                    className={`px-3 py-2 rounded-xl text-xs font-semibold border transition flex items-center gap-1.5 ${
+                      isSelected
                         ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
-                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                        : 'bg-white text-slate-700 border-slate-200 hover:border-emerald-400 hover:bg-emerald-50/40'
                     }`}
                   >
-                    {g.label}
+                    <span className={`w-4 h-4 rounded flex items-center justify-center text-[10px] font-bold ${isSelected ? 'bg-white text-emerald-700' : 'bg-slate-100 text-slate-400'}`}>
+                      {isSelected ? '✓' : '+'}
+                    </span>
+                    <span>{r.nombre}</span>
+                    {r.isIndustryBase && (
+                      <span className={`text-[9px] px-1 rounded ${isSelected ? 'bg-emerald-700 text-emerald-100' : 'bg-amber-100 text-amber-800'}`}>
+                        Base ind.
+                      </span>
+                    )}
                   </button>
-                ))}
-              </div>
-
-              {/* Selector de Producto dentro de la línea */}
-              <div className="pt-2 border-t border-slate-100">
-                <div className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">2. Producto / Receta</div>
-                <div className="flex flex-wrap gap-2">
-                  {recipesInFamily.map((r) => (
-                    <button
-                      key={r.id}
-                      onClick={() => handleSelectRecipe(r)}
-                      className={`px-3 py-2 rounded-xl text-xs font-semibold border transition ${
-                        activeRecipe.id === r.id
-                          ? 'bg-slate-900 text-white border-slate-900'
-                          : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-                      }`}
-                    >
-                      {r.nombre}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {activeRecipe.isIndustryBase && (
-                <div className="bg-amber-50 border border-amber-200 rounded-xl p-2.5 text-xs text-amber-800 flex items-start gap-2">
-                  <Info className="w-4 h-4 shrink-0 mt-0.5" />
-                  <span>
-                    <strong>Base industrial de referencia:</strong> receta inicial basada en estándar lácteo. Gerencia/Admin puede ajustarla en cuanto definan su fórmula definitiva.
-                  </span>
-                </div>
-              )}
-
-              {activeRecipe.notes && !activeRecipe.isIndustryBase && (
-                <p className="text-xs text-slate-500 bg-slate-50 rounded-xl p-2.5 border border-slate-100">
-                  {activeRecipe.notes}
-                </p>
-              )}
+                );
+              })}
             </div>
 
-            {/* Modo y Cantidad */}
-            <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-4">
-              <div className="text-xs font-bold uppercase tracking-wider text-slate-500">3. Cantidad a Calcular</div>
-
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  onClick={() => setCalcMode('by_base')}
-                  className={`p-2.5 rounded-xl border text-xs font-semibold text-left transition ${
-                    calcMode === 'by_base'
-                      ? 'bg-emerald-50 border-emerald-500 text-emerald-800'
-                      : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
-                  }`}
-                >
-                  <div>Tengo materia prima</div>
-                  <div className="text-[11px] font-normal opacity-80">
-                    Por {activeRecipe.baseUnit === 'lt' ? 'litros de leche' : 'kg base'}
-                  </div>
-                </button>
-                <button
-                  onClick={() => setCalcMode('by_target_output')}
-                  className={`p-2.5 rounded-xl border text-xs font-semibold text-left transition ${
-                    calcMode === 'by_target_output'
-                      ? 'bg-emerald-50 border-emerald-500 text-emerald-800'
-                      : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
-                  }`}
-                >
-                  <div>Quiero producir meta</div>
-                  <div className="text-[11px] font-normal opacity-80">
-                    Por {activeRecipe.outputUnit} terminados
-                  </div>
-                </button>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  {calcMode === 'by_base'
-                    ? activeRecipe.baseLabel
-                    : `Meta de ${activeRecipe.nombre} (${activeRecipe.outputUnit})`}
-                </label>
-                <div className="flex items-center gap-2">
-                  <input
-                    type="number"
-                    min="0"
-                    step="any"
-                    value={amountInput}
-                    onChange={(e) => setAmountInput(e.target.value)}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-lg font-bold text-slate-900 focus:ring-2 focus:ring-emerald-500 outline-none"
-                  />
-                  <span className="px-3 py-2.5 rounded-xl bg-slate-100 text-slate-700 font-bold text-sm uppercase">
-                    {calcMode === 'by_base' ? activeRecipe.baseUnit : activeRecipe.outputUnit}
-                  </span>
-                </div>
-                {calcMode === 'by_base' && presets.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5 mt-2">
-                    {presets.map((p) => (
-                      <button
-                        key={p}
-                        type="button"
-                        onClick={() => setAmountInput(String(p))}
-                        className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-emerald-100 hover:text-emerald-800 text-xs font-medium text-slate-700 transition"
-                      >
-                        {p.toLocaleString('es-MX')} {activeRecipe.baseUnit}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {/* OPCIONES CONTEXTUALES */}
-              <div className="pt-3 border-t border-slate-100 space-y-3">
-                <div className="text-xs font-bold uppercase tracking-wider text-slate-500">4. Opciones de este Lote</div>
-
-                {/* Leche en Polvo +1% opcional */}
-                {activeRecipe.supportsLechePolvo1Pct && (
-                  <label className="flex items-start gap-2.5 p-2.5 rounded-xl bg-slate-50 border border-slate-200 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={includeLechePolvo}
-                      onChange={(e) => setIncludeLechePolvo(e.target.checked)}
-                      className="mt-0.5 rounded text-emerald-600"
-                    />
-                    <div className="text-xs">
-                      <div className="font-semibold text-slate-800">Pedido especial: agregar +1% Leche en Polvo</div>
-                      <div className="text-slate-500">Opcional (1 kg por cada 100 L de leche) para características específicas.</div>
-                    </div>
-                  </label>
-                )}
-
-                {/* Excedente de Mantequilla en Mozzarella / Pizzero */}
-                {activeRecipe.supportsMantequillaExcedente && (
-                  <div className="p-3 rounded-xl bg-amber-50/70 border border-amber-200 space-y-2">
-                    <div className="text-xs font-semibold text-amber-900">
-                      Excedente de Mantequilla (devolver grasa del descremado)
-                    </div>
-                    <p className="text-[11px] text-amber-800">
-                      Solo cuando haya excedente: ingresa los kg de mantequilla disponibles y se descontarán automáticamente de la Grasa Vegetal.
-                    </p>
-                    <div className="flex items-center gap-2">
-                      <input
-                        type="number"
-                        min="0"
-                        step="0.5"
-                        value={mantequillaExcedenteKg}
-                        onChange={(e) => setMantequillaExcedenteKg(e.target.value)}
-                        className="w-28 px-2.5 py-1.5 rounded-lg border border-amber-300 bg-white text-sm font-bold text-slate-900"
-                      />
-                      <span className="text-xs font-medium text-amber-900">kg de mantequilla excedente</span>
-                    </div>
-                  </div>
-                )}
-
-                {/* Pasta de reproceso */}
-                {activeRecipe.supportsPastaReproceso && (
-                  <div className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-50 border border-slate-200">
-                    <span className="text-xs font-semibold text-slate-700">Pasta de reproceso disponible (opcional):</span>
-                    <div className="flex items-center gap-1.5">
-                      <input
-                        type="number"
-                        min="0"
-                        step="1"
-                        value={pastaReprocesoKg}
-                        onChange={(e) => setPastaReprocesoKg(e.target.value)}
-                        className="w-20 px-2 py-1 rounded-lg border border-slate-300 text-sm font-bold text-right"
-                      />
-                      <span className="text-xs text-slate-500">kg</span>
-                    </div>
-                  </div>
-                )}
-
-                {/* Cotizador de Crema a Pedido */}
-                {activeRecipe.supportsCustomCreamRatio && (
-                  <div className="p-3.5 rounded-xl bg-indigo-50 border border-indigo-200 space-y-3">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-bold text-indigo-900 flex items-center gap-1.5">
-                        <Sliders className="w-3.5 h-3.5" />
-                        Proporción a Pedido del Cliente
-                      </span>
-                      <span className="text-xs font-bold text-indigo-700">
-                        {customCremaNaturalPct}% Crema Nat. / {100 - customCremaNaturalPct}% Sabino
+            {/* BARRAS DE BALANCE DE MASA (Leche disponible y/o Subproductos de Descremado) */}
+            {(massBalance.availWhole > 0 || massBalance.hasDescremado) && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2 border-t border-slate-100">
+                {massBalance.availWhole > 0 && (
+                  <div
+                    className={`p-3 rounded-xl border text-xs ${
+                      massBalance.wholeMilkRemainingL < 0
+                        ? 'bg-red-50 border-red-200 text-red-900'
+                        : massBalance.wholeMilkRemainingL === 0
+                          ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                          : 'bg-sky-50 border-sky-200 text-sky-900'
+                    }`}
+                  >
+                    <div className="flex justify-between font-bold mb-1">
+                      <span>Balance Leche Entera Disponible</span>
+                      <span>
+                        Asignados: {massBalance.wholeMilkUsedL.toLocaleString('es-MX')} L / {massBalance.availWhole.toLocaleString('es-MX')} L
                       </span>
                     </div>
-                    <input
-                      type="range"
-                      min="0"
-                      max="100"
-                      step="2.5"
-                      value={customCremaNaturalPct}
-                      onChange={(e) => setCustomCremaNaturalPct(Number(e.target.value))}
-                      className="w-full accent-indigo-600"
-                    />
-                    <div className="flex flex-wrap gap-1.5">
-                      {[90, 87.5, 80, 70, 60, 50, 40].map((pct) => (
-                        <button
-                          key={pct}
-                          type="button"
-                          onClick={() => setCustomCremaNaturalPct(pct)}
-                          className={`px-2 py-1 rounded-lg text-[11px] font-semibold border ${
-                            customCremaNaturalPct === pct
-                              ? 'bg-indigo-600 text-white border-indigo-600'
-                              : 'bg-white text-indigo-800 border-indigo-200 hover:bg-indigo-100'
-                          }`}
-                        >
-                          {pct}/{100 - pct}
-                        </button>
-                      ))}
-                    </div>
-                    <div className="flex items-center justify-between pt-2 border-t border-indigo-200">
-                      <span className="text-xs font-semibold text-indigo-900">Margen deseado para cotizar (%):</span>
-                      <div className="flex items-center gap-1.5">
-                        <input
-                          type="number"
-                          min="0"
-                          max="200"
-                          value={marginPct}
-                          onChange={(e) => setMarginPct(e.target.value)}
-                          className="w-20 px-2 py-1 rounded-lg border border-indigo-300 bg-white text-sm font-bold text-right"
-                        />
-                        <span className="text-xs font-bold text-indigo-800">%</span>
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {/* Mantequilla Sal y Color */}
-                {activeRecipe.supportsSalColorToggle && (
-                  <div className="grid grid-cols-2 gap-2">
-                    <label className="flex items-center gap-2 p-2.5 rounded-xl bg-slate-50 border border-slate-200 cursor-pointer text-xs font-semibold text-slate-700">
-                      <input
-                        type="checkbox"
-                        checked={mantequillaConSal}
-                        onChange={(e) => setMantequillaConSal(e.target.checked)}
-                        className="rounded text-emerald-600"
+                    <div className="w-full h-2 bg-white/80 rounded-full overflow-hidden border border-slate-200">
+                      <div
+                        className={`h-full transition-all ${
+                          massBalance.wholeMilkRemainingL < 0
+                            ? 'bg-red-500'
+                            : massBalance.wholeMilkRemainingL === 0
+                              ? 'bg-emerald-500'
+                              : 'bg-sky-500'
+                        }`}
+                        style={{
+                          width: `${Math.min(100, (massBalance.wholeMilkUsedL / massBalance.availWhole) * 100)}%`
+                        }}
                       />
-                      Con Sal (1.5%)
-                    </label>
-                    <label className="flex items-center gap-2 p-2.5 rounded-xl bg-slate-50 border border-slate-200 cursor-pointer text-xs font-semibold text-slate-700">
-                      <input
-                        type="checkbox"
-                        checked={mantequillaConColor}
-                        onChange={(e) => setMantequillaConColor(e.target.checked)}
-                        className="rounded text-emerald-600"
-                      />
-                      Con Color
-                    </label>
-                  </div>
-                )}
-
-                {/* Ajuste de Sal por peso real de cuajada */}
-                {activeRecipe.salPctOfCurd && (
-                  <div className="p-2.5 rounded-xl bg-sky-50 border border-sky-200 flex items-center justify-between gap-2">
-                    <div className="text-xs">
-                      <div className="font-semibold text-sky-900">Ajuste exacto de Sal ({activeRecipe.salPctOfCurd}% cuajada)</div>
-                      <div className="text-[11px] text-sky-700">Opcional: si ya pesaste la cuajada, anota los kg aquí.</div>
                     </div>
-                    <div className="flex items-center gap-1">
-                      <input
-                        type="number"
-                        min="0"
-                        step="0.5"
-                        placeholder="kg"
-                        value={curdWeightKg}
-                        onChange={(e) => setCurdWeightKg(e.target.value)}
-                        className="w-20 px-2 py-1 rounded-lg border border-sky-300 bg-white text-sm font-bold text-right"
-                      />
-                      <span className="text-xs text-sky-800">kg</span>
+                    <div className="mt-1 font-semibold">
+                      {massBalance.wholeMilkRemainingL > 0
+                        ? `Saldo libre sin asignar: ${massBalance.wholeMilkRemainingL.toLocaleString('es-MX')} L`
+                        : massBalance.wholeMilkRemainingL === 0
+                          ? '✓ 100% de la leche entera asignada con exactitud.'
+                          : `⚠️ Te excediste por ${Math.abs(massBalance.wholeMilkRemainingL).toLocaleString('es-MX')} L respecto a la leche disponible.`}
                     </div>
                   </div>
                 )}
 
-                {/* Saborizantes opcionales */}
-                {activeRecipe.saborizantesSugeridos && activeRecipe.saborizantesSugeridos.length > 0 && (
-                  <div className="space-y-1.5">
-                    <div className="text-xs font-semibold text-slate-700">Saborizantes / Variantes (opcionales):</div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {activeRecipe.saborizantesSugeridos.map((s) => {
-                        const checked = selectedSaborizantes.includes(s.name);
-                        return (
-                          <button
-                            key={s.name}
-                            type="button"
-                            onClick={() =>
-                              setSelectedSaborizantes((prev) =>
-                                prev.includes(s.name) ? prev.filter((x) => x !== s.name) : [...prev, s.name]
-                              )
-                            }
-                            className={`px-2.5 py-1 rounded-lg text-xs font-medium border transition ${
-                              checked
-                                ? 'bg-purple-600 text-white border-purple-600'
-                                : 'bg-white text-slate-700 border-slate-200 hover:bg-purple-50'
-                            }`}
-                          >
-                            {checked ? '✓ ' : '+ '}
-                            {s.name}
-                          </button>
-                        );
-                      })}
+                {massBalance.hasDescremado && (
+                  <div className="p-3 rounded-xl border bg-amber-50/70 border-amber-200 text-amber-900 text-xs space-y-1">
+                    <div className="font-bold">Balance de Subproductos de Descremado (Estimado)</div>
+                    <div className="flex justify-between">
+                      <span>Leche descremada generada: <strong>{massBalance.skimMilkGeneratedL.toLocaleString('es-MX')} L</strong></span>
+                      <span>
+                        Usada: <strong>{massBalance.skimMilkUsedL.toLocaleString('es-MX')} L</strong> ({massBalance.skimMilkDeltaL >= 0 ? `+${massBalance.skimMilkDeltaL}` : massBalance.skimMilkDeltaL} L)
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>Crema natural generada: <strong>{massBalance.creamGeneratedKg.toLocaleString('es-MX')} kg</strong></span>
+                      <span>
+                        Usada: <strong>{massBalance.creamUsedKg.toLocaleString('es-MX')} kg</strong> ({massBalance.creamDeltaKg >= 0 ? `Excedente +${massBalance.creamDeltaKg}` : `Faltan ${Math.abs(massBalance.creamDeltaKg)}`} kg)
+                      </span>
                     </div>
                   </div>
                 )}
-              </div>
-            </div>
-          </div>
-
-          {/* RIGHT: RESULTS & DOSAGE TABLE */}
-          <div className="lg:col-span-7 space-y-4">
-            {/* KPI CARDS */}
-            <div className={`grid grid-cols-1 ${calcResult.suggestedSalePricePerUnit ? 'sm:grid-cols-4' : 'sm:grid-cols-3'} gap-3`}>
-              <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
-                <div className="text-[11px] font-bold uppercase text-slate-500">Rendimiento Esperado</div>
-                <div className="text-2xl font-extrabold text-emerald-700 mt-1">
-                  {calcResult.expectedOutput.toLocaleString('es-MX')} {calcResult.outputUnit}
-                </div>
-                <div className="text-xs text-slate-500 mt-0.5">
-                  Rango normal: {calcResult.outputMin} – {calcResult.outputMax} {calcResult.outputUnit}
-                </div>
-              </div>
-
-              <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
-                <div className="text-[11px] font-bold uppercase text-slate-500">Costo Est. MP / {calcResult.outputUnit}</div>
-                <div className="text-2xl font-extrabold text-slate-900 mt-1">
-                  ${calcResult.estimatedCostPerUnit.toLocaleString('es-MX', { minimumFractionDigits: 2 })}
-                </div>
-                <div className="text-xs text-slate-500 mt-0.5">
-                  Total MP: ${calcResult.totalEstimatedCost.toLocaleString('es-MX', { minimumFractionDigits: 2 })}
-                </div>
-              </div>
-
-              <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
-                <div className="text-[11px] font-bold uppercase text-slate-500">Base Calculada</div>
-                <div className="text-2xl font-extrabold text-slate-800 mt-1">
-                  {calcResult.baseAmount.toLocaleString('es-MX')} {calcResult.baseUnit}
-                </div>
-                <div className="text-xs text-slate-500 mt-0.5">
-                  {activeRecipe.formatoCodigo || activeRecipe.lineaLabel}
-                </div>
-              </div>
-
-              {calcResult.suggestedSalePricePerUnit && (
-                <div className="bg-indigo-600 rounded-2xl p-4 shadow-sm text-white">
-                  <div className="text-[11px] font-bold uppercase text-indigo-100 flex items-center gap-1">
-                    <DollarSign className="w-3.5 h-3.5" /> Cotización ({marginPct}%)
-                  </div>
-                  <div className="text-2xl font-extrabold mt-1">
-                    ${calcResult.suggestedSalePricePerUnit.toLocaleString('es-MX', { minimumFractionDigits: 2 })}/kg
-                  </div>
-                  <div className="text-xs text-indigo-100 mt-0.5">
-                    Pedido: ${(calcResult.suggestedSalePricePerUnit * calcResult.expectedOutput).toLocaleString('es-MX', { maximumFractionDigits: 0 })}
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {calcResult.warnings.length > 0 && (
-              <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 space-y-1">
-                {calcResult.warnings.map((w, i) => (
-                  <div key={i} className="text-xs text-amber-800 flex items-start gap-2">
-                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-                    <span>{w}</span>
-                  </div>
-                ))}
               </div>
             )}
+          </div>
 
-            {/* DOSAGE TABLE */}
-            <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-              <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+          {/* ============================================================== */}
+          {/* BLOQUE A: REQUISICIÓN CONSOLIDADA DE ALMACÉN (CUANDO HAY 2+)    */}
+          {/* ============================================================== */}
+          {computedPlans.length > 1 && (
+            <div className="bg-white rounded-2xl border-2 border-emerald-200 shadow-sm overflow-hidden">
+              <div className="px-4 py-3 bg-emerald-50 border-b border-emerald-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <Scale className="w-4 h-4 text-emerald-600" />
-                  <h2 className="text-sm font-bold text-slate-800">
-                    Desglose de Ingredientes — {activeRecipe.nombre}
-                  </h2>
+                  <Package className="w-5 h-5 text-emerald-700" />
+                  <div>
+                    <h2 className="text-sm font-bold text-emerald-950">
+                      Requisición Consolidada de Almacén ({computedPlans.length} productos del turno)
+                    </h2>
+                    <p className="text-xs text-emerald-800">
+                      Suma total de insumos a surtir de bodega en una sola entrega.
+                    </p>
+                  </div>
                 </div>
-                <span className="text-[11px] font-semibold text-slate-500">Doble unidad anti-errores</span>
+                <div className="text-right">
+                  <div className="text-[10px] font-bold uppercase text-emerald-700">Costo Est. MP Total del Turno</div>
+                  <div className="text-lg font-extrabold text-emerald-950">
+                    ${consolidatedWarehouse.grandTotalCost.toLocaleString('es-MX', { minimumFractionDigits: 2 })}
+                  </div>
+                </div>
               </div>
 
               <div className="overflow-x-auto">
-                <table className="w-full text-sm">
+                <table className="w-full text-xs">
                   <thead>
-                    <tr className="bg-slate-50/70 text-[11px] uppercase text-slate-500 border-b border-slate-200">
-                      <th className="text-left px-4 py-2.5 font-bold">Insumo</th>
-                      <th className="text-right px-3 py-2.5 font-bold">Captura Sistema</th>
-                      <th className="text-right px-3 py-2.5 font-bold">Pesar en Báscula</th>
-                      <th className="text-right px-4 py-2.5 font-bold">Costo Est.</th>
+                    <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 uppercase text-[10px]">
+                      <th className="text-left px-4 py-2 font-bold">Insumo</th>
+                      <th className="text-left px-3 py-2 font-bold">Usado en</th>
+                      <th className="text-right px-3 py-2 font-bold">Total Sistema</th>
+                      <th className="text-right px-3 py-2 font-bold">Total Báscula / Bodega</th>
+                      <th className="text-right px-4 py-2 font-bold">Costo Est.</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {calcResult.items.map((it, idx) => (
-                      <tr key={idx} className={it.isAdjusted ? 'bg-amber-50/40' : 'hover:bg-slate-50/60'}>
-                        <td className="px-4 py-2.5">
-                          <div className="font-semibold text-slate-800 flex items-center gap-1.5">
-                            <span>{it.name}</span>
-                            {!it.required && (
-                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-medium">
-                                Opcional
-                              </span>
-                            )}
-                          </div>
-                          {it.note && <div className="text-[11px] text-slate-500">{it.note}</div>}
+                    {consolidatedWarehouse.items.map((it, idx) => (
+                      <tr key={idx} className="hover:bg-slate-50/70">
+                        <td className="px-4 py-2 font-bold text-slate-800">
+                          {it.name}
+                          {it.hasExtras && (
+                            <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 font-semibold">
+                              Incl. Extra
+                            </span>
+                          )}
                         </td>
-                        <td className="px-3 py-2.5 text-right font-mono text-slate-700 font-semibold">
-                          {it.quantity} <span className="text-xs text-slate-500">{it.unit}</span>
+                        <td className="px-3 py-2 text-slate-500">{it.usedIn.join(', ')}</td>
+                        <td className="px-3 py-2 text-right font-mono font-bold text-slate-700">
+                          {it.totalQty} <span className="text-slate-400">{it.unit}</span>
                         </td>
-                        <td className="px-3 py-2.5 text-right">
-                          <span className="inline-block px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-900 font-bold text-xs border border-emerald-200">
+                        <td className="px-3 py-2 text-right">
+                          <span className="inline-block px-2 py-0.5 rounded-lg bg-emerald-50 text-emerald-900 font-bold border border-emerald-200">
                             {it.scaleDisplay}
                           </span>
+                          {it.practicalPieces !== undefined && it.practicalPieces > it.totalQty && (
+                            <div className="text-[10px] text-amber-700 font-semibold mt-0.5">
+                              Bodega: sacar {it.practicalPieces} pz entera(s)
+                            </div>
+                          )}
                         </td>
-                        <td className="px-4 py-2.5 text-right text-xs font-medium text-slate-600">
-                          ${it.estimatedCost.toLocaleString('es-MX', { minimumFractionDigits: 2 })}
+                        <td className="px-4 py-2 text-right font-semibold text-slate-600">
+                          ${it.totalCost.toLocaleString('es-MX', { minimumFractionDigits: 2 })}
                         </td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
               </div>
-
-              {onSendToCapture && (
-                <div className="p-4 bg-slate-50 border-t border-slate-200 flex flex-col sm:flex-row items-center justify-between gap-3">
-                  <div className="text-xs text-slate-600 flex items-center gap-1.5">
-                    <Sparkles className="w-4 h-4 text-emerald-600 shrink-0" />
-                    <span>Prellena automáticamente los insumos y activa el semáforo de alertas en Captura de Producción.</span>
-                  </div>
-                  <button
-                    onClick={handleSendToProduction}
-                    className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-sm shadow-sm transition shrink-0"
-                  >
-                    <span>Pasar a Captura de Producción</span>
-                    <ArrowRight className="w-4 h-4" />
-                  </button>
-                </div>
-              )}
             </div>
+          )}
+
+          {/* ============================================================== */}
+          {/* BLOQUE B: DESGLOSE INDIVIDUAL POR CADA PRODUCTO SELECCIONADO    */}
+          {/* ============================================================== */}
+          <div className="space-y-5">
+            {computedPlans.map((entry) => {
+              const { recipe, plan, result } = entry;
+              const presets = getPresetsForRecipe(recipe);
+              const isAddingHere = addingExtraFor === recipe.id;
+              const showButterSwapOption =
+                recipe.supportsMantequillaExcedente && normalizeName(extraForm.name).includes('mantequilla');
+
+              return (
+                <div
+                  key={recipe.id}
+                  className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden"
+                >
+                  {/* Card Top Bar */}
+                  <div className="px-5 py-3.5 bg-slate-50 border-b border-slate-200 flex flex-col md:flex-row md:items-center justify-between gap-3">
+                    <div>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-[11px] font-bold uppercase px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800">
+                          {recipe.lineaLabel}
+                        </span>
+                        {recipe.formatoCodigo && (
+                          <span className="text-[11px] font-mono font-bold text-slate-500">
+                            {recipe.formatoCodigo}
+                          </span>
+                        )}
+                        {recipe.isIndustryBase && (
+                          <span className="text-[11px] font-bold px-2 py-0.5 rounded-md bg-amber-100 text-amber-800">
+                            Base Industrial (editable)
+                          </span>
+                        )}
+                      </div>
+                      <h2 className="text-lg font-extrabold text-slate-900 mt-1">{recipe.nombre}</h2>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => printInstitutionalPages([entry], false)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 text-xs font-semibold transition"
+                      >
+                        <Printer className="w-3.5 h-3.5" />
+                        Hoja Tina
+                      </button>
+                      {onSendToCapture && (
+                        <button
+                          type="button"
+                          onClick={() => handleSendSingleToProduction(entry)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-sm transition"
+                        >
+                          <span>Pasar a Captura</span>
+                          <ArrowRight className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      {selectedPlans.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => removePlan(recipe.id)}
+                          className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 transition"
+                          title="Quitar producto de la lista"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="p-5 space-y-4">
+                    {/* Input Row + KPIs */}
+                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+                      <div className="lg:col-span-5 space-y-3">
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => updatePlan(recipe.id, { mode: 'by_base' })}
+                            className={`px-2.5 py-1.5 rounded-xl border text-xs font-semibold transition ${
+                              plan.mode === 'by_base'
+                                ? 'bg-emerald-50 border-emerald-500 text-emerald-800'
+                                : 'bg-white border-slate-200 text-slate-600'
+                            }`}
+                          >
+                            Por materia prima ({recipe.baseUnit})
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => updatePlan(recipe.id, { mode: 'by_target_output' })}
+                            className={`px-2.5 py-1.5 rounded-xl border text-xs font-semibold transition ${
+                              plan.mode === 'by_target_output'
+                                ? 'bg-emerald-50 border-emerald-500 text-emerald-800'
+                                : 'bg-white border-slate-200 text-slate-600'
+                            }`}
+                          >
+                            Por meta ({recipe.outputUnit})
+                          </button>
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-700 mb-1">
+                            {plan.mode === 'by_base'
+                              ? recipe.baseLabel
+                              : `Meta de ${recipe.nombre} (${recipe.outputUnit})`}
+                          </label>
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="number"
+                              min="0"
+                              step="any"
+                              value={plan.amountInput}
+                              onChange={(e) => updatePlan(recipe.id, { amountInput: e.target.value })}
+                              className="w-full px-3 py-2 rounded-xl border border-slate-300 text-base font-bold text-slate-900 focus:ring-2 focus:ring-emerald-500 outline-none"
+                            />
+                            <span className="px-3 py-2 rounded-xl bg-slate-100 text-slate-700 font-bold text-xs uppercase">
+                              {plan.mode === 'by_base' ? recipe.baseUnit : recipe.outputUnit}
+                            </span>
+                          </div>
+                          {plan.mode === 'by_base' && (
+                            <div className="flex flex-wrap gap-1 mt-1.5">
+                              {presets.map((p) => (
+                                <button
+                                  key={p}
+                                  type="button"
+                                  onClick={() => updatePlan(recipe.id, { amountInput: String(p) })}
+                                  className="px-2 py-0.5 rounded-md bg-slate-100 hover:bg-emerald-100 hover:text-emerald-800 text-[11px] font-medium text-slate-600 transition"
+                                >
+                                  {p.toLocaleString('es-MX')} {recipe.baseUnit}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Crema a Pedido: proporción del cliente y margen (es parte esencial del producto) */}
+                        {recipe.supportsCustomCreamRatio && (
+                          <div className="p-3 rounded-xl bg-indigo-50 border border-indigo-200 space-y-2">
+                            <div className="flex items-center justify-between text-xs font-bold text-indigo-900">
+                              <span className="flex items-center gap-1">
+                                <Sliders className="w-3.5 h-3.5" /> Proporción cliente:
+                              </span>
+                              <span>
+                                {plan.customCremaNaturalPct}% Crema Nat. / {100 - plan.customCremaNaturalPct}% Sabino
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              min="0"
+                              max="100"
+                              step="2.5"
+                              value={plan.customCremaNaturalPct}
+                              onChange={(e) =>
+                                updatePlan(recipe.id, { customCremaNaturalPct: Number(e.target.value) })
+                              }
+                              className="w-full accent-indigo-600"
+                            />
+                            <div className="flex items-center justify-between pt-1 border-t border-indigo-200 text-xs">
+                              <span className="font-semibold text-indigo-900">Margen cotización (%):</span>
+                              <input
+                                type="number"
+                                min="0"
+                                max="200"
+                                value={plan.marginPct}
+                                onChange={(e) => updatePlan(recipe.id, { marginPct: e.target.value })}
+                                className="w-20 px-2 py-0.5 rounded border border-indigo-300 bg-white text-right font-bold"
+                              />
+                            </div>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* KPIs del producto */}
+                      <div className={`lg:col-span-7 grid grid-cols-1 ${result.suggestedSalePricePerUnit ? 'sm:grid-cols-3' : 'sm:grid-cols-2'} gap-3`}>
+                        <div className="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200">
+                          <div className="text-[10px] font-bold uppercase text-emerald-700">Rendimiento Esperado</div>
+                          <div className="text-2xl font-extrabold text-emerald-900 mt-0.5">
+                            {result.expectedOutput.toLocaleString('es-MX')} {result.outputUnit}
+                          </div>
+                          <div className="text-[11px] text-emerald-800">
+                            Rango normal (P15–P85): {result.outputMin} – {result.outputMax} {result.outputUnit}
+                          </div>
+                        </div>
+
+                        <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+                          <div className="text-[10px] font-bold uppercase text-slate-500">Costo Est. MP / {result.outputUnit}</div>
+                          <div className="text-2xl font-extrabold text-slate-900 mt-0.5">
+                            ${result.estimatedCostPerUnit.toLocaleString('es-MX', { minimumFractionDigits: 2 })}
+                          </div>
+                          <div className="text-[11px] text-slate-500">
+                            Total MP: ${result.totalEstimatedCost.toLocaleString('es-MX', { minimumFractionDigits: 2 })}
+                          </div>
+                        </div>
+
+                        {result.suggestedSalePricePerUnit && (
+                          <div className="p-3.5 rounded-xl bg-indigo-600 text-white">
+                            <div className="text-[10px] font-bold uppercase text-indigo-100 flex items-center gap-1">
+                              <DollarSign className="w-3 h-3" /> Cotización ({plan.marginPct}%)
+                            </div>
+                            <div className="text-2xl font-extrabold mt-0.5">
+                              ${result.suggestedSalePricePerUnit.toLocaleString('es-MX', { minimumFractionDigits: 2 })}/kg
+                            </div>
+                            <div className="text-[11px] text-indigo-100">
+                              Total: ${(result.suggestedSalePricePerUnit * result.expectedOutput).toLocaleString('es-MX', { maximumFractionDigits: 0 })}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* DESGLOSE DE INGREDIENTES + BOTÓN AGREGAR CON JUSTIFICACIÓN */}
+                    <div className="border border-slate-200 rounded-xl overflow-hidden">
+                      <div className="px-3.5 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800">
+                          <Scale className="w-4 h-4 text-emerald-600" />
+                          <span>Desglose de Ingredientes Base</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => (isAddingHere ? setAddingExtraFor(null) : openAddExtra(recipe.id))}
+                          className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 text-xs font-bold transition"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          {isAddingHere ? 'Cancelar' : 'Agregar ingrediente / ajuste'}
+                        </button>
+                      </div>
+
+                      {/* FORMULARIO INLINE: AGREGAR INGREDIENTE CON JUSTIFICACIÓN OBLIGATORIA */}
+                      {isAddingHere && (
+                        <div className="p-3.5 bg-amber-50/80 border-b border-amber-200 space-y-3">
+                          <div className="text-xs font-bold text-amber-950 flex items-center gap-1.5">
+                            <Info className="w-4 h-4 text-amber-700" />
+                            Agregar ingrediente extra a {recipe.nombre} (requiere justificación)
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                            <div className="sm:col-span-5">
+                              <label className="block text-[11px] font-bold text-amber-900 mb-0.5">Insumo *</label>
+                              <select
+                                value={extraForm.name}
+                                onChange={(e) => setExtraForm({ ...extraForm, name: e.target.value })}
+                                className="w-full px-2.5 py-1.5 rounded-lg border border-amber-300 bg-white text-xs font-semibold"
+                              >
+                                <option value="">-- Seleccionar insumo --</option>
+                                {catalogIngredientNames.map((n) => (
+                                  <option key={n} value={n}>
+                                    {n}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                            <div className="sm:col-span-3">
+                              <label className="block text-[11px] font-bold text-amber-900 mb-0.5">Cantidad *</label>
+                              <input
+                                type="number"
+                                min="0"
+                                step="any"
+                                placeholder="Ej. 40"
+                                value={extraForm.quantity}
+                                onChange={(e) => setExtraForm({ ...extraForm, quantity: e.target.value })}
+                                className="w-full px-2.5 py-1.5 rounded-lg border border-amber-300 bg-white text-xs font-bold"
+                              />
+                            </div>
+                            <div className="sm:col-span-2">
+                              <label className="block text-[11px] font-bold text-amber-900 mb-0.5">Unidad</label>
+                              <select
+                                value={extraForm.unit}
+                                onChange={(e) => setExtraForm({ ...extraForm, unit: e.target.value as RecipeUnit })}
+                                className="w-full px-2 py-1.5 rounded-lg border border-amber-300 bg-white text-xs font-bold"
+                              >
+                                <option value="kg">kg</option>
+                                <option value="lt">lt</option>
+                                <option value="pz">pz</option>
+                              </select>
+                            </div>
+                            <div className="sm:col-span-2 flex items-end">
+                              <button
+                                type="button"
+                                onClick={() => confirmAddExtra(recipe)}
+                                className="w-full py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold shadow-sm transition"
+                              >
+                                + Agregar
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            <div>
+                              <label className="block text-[11px] font-bold text-amber-900 mb-0.5">Justificación *</label>
+                              <select
+                                value={extraForm.reasonPreset}
+                                onChange={(e) => setExtraForm({ ...extraForm, reasonPreset: e.target.value })}
+                                className="w-full px-2.5 py-1.5 rounded-lg border border-amber-300 bg-white text-xs font-medium"
+                              >
+                                {JUSTIFICATION_PRESETS.map((p) => (
+                                  <option key={p} value={p}>
+                                    {p}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                            <div>
+                              <label className="block text-[11px] font-bold text-amber-900 mb-0.5">
+                                Detalle {extraForm.reasonPreset === 'Otro (especificar)' ? '*' : '(opcional)'}
+                              </label>
+                              <input
+                                type="text"
+                                placeholder="Ej. Mantequilla excedente del descremado para evitar merma"
+                                value={extraForm.reasonDetail}
+                                onChange={(e) => setExtraForm({ ...extraForm, reasonDetail: e.target.value })}
+                                className="w-full px-2.5 py-1.5 rounded-lg border border-amber-300 bg-white text-xs"
+                              />
+                            </div>
+                          </div>
+
+                          {/* Sugerencia inteligente solo cuando agregan Mantequilla a Mozzarella/Pizzero */}
+                          {showButterSwapOption && (
+                            <div className="p-2.5 rounded-lg bg-white border border-amber-300 flex flex-wrap items-center justify-between gap-2 text-xs">
+                              <span className="font-semibold text-amber-950">
+                                ¿Descontar esta mantequilla de la Grasa Vegetal del lote?
+                              </span>
+                              <div className="flex flex-wrap gap-1.5">
+                                {[
+                                  { v: '100', l: 'Descontar 1:1' },
+                                  { v: '80', l: 'Descontar 80% (grasa real)' },
+                                  { v: 'none', l: 'No descontar' }
+                                ].map((opt) => (
+                                  <button
+                                    key={opt.v}
+                                    type="button"
+                                    onClick={() => setExtraForm({ ...extraForm, fatSwapMode: opt.v as any })}
+                                    className={`px-2.5 py-1 rounded-md text-[11px] font-bold border ${
+                                      extraForm.fatSwapMode === opt.v
+                                        ? 'bg-emerald-600 text-white border-emerald-600'
+                                        : 'bg-slate-50 text-slate-700 border-slate-300'
+                                    }`}
+                                  >
+                                    {opt.l}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-sm">
+                          <thead>
+                            <tr className="bg-slate-50/70 text-[11px] uppercase text-slate-500 border-b border-slate-200">
+                              <th className="text-left px-4 py-2 font-bold">Insumo</th>
+                              <th className="text-right px-3 py-2 font-bold">Captura Sistema</th>
+                              <th className="text-right px-3 py-2 font-bold">Pesar en Báscula</th>
+                              <th className="text-right px-4 py-2 font-bold">Costo Est.</th>
+                              <th className="w-8"></th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {result.items.map((it, idx) => (
+                              <tr
+                                key={idx}
+                                className={
+                                  it.isExtra
+                                    ? 'bg-amber-50/70'
+                                    : it.isAdjusted
+                                      ? 'bg-emerald-50/30'
+                                      : 'hover:bg-slate-50/60'
+                                }
+                              >
+                                <td className="px-4 py-2">
+                                  <div className="font-semibold text-slate-800 flex items-center gap-1.5 flex-wrap">
+                                    <span>{it.name}</span>
+                                    {it.isExtra && (
+                                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-200 text-amber-900 font-bold">
+                                        EXTRA JUSTIFICADO
+                                      </span>
+                                    )}
+                                  </div>
+                                  {it.note && <div className="text-[11px] text-slate-500">{it.note}</div>}
+                                </td>
+                                <td className="px-3 py-2 text-right font-mono text-slate-700 font-semibold">
+                                  {it.quantity} <span className="text-xs text-slate-500">{it.unit}</span>
+                                </td>
+                                <td className="px-3 py-2 text-right">
+                                  <span className="inline-block px-2.5 py-0.5 rounded-lg bg-emerald-50 text-emerald-900 font-bold text-xs border border-emerald-200">
+                                    {it.scaleDisplay}
+                                  </span>
+                                </td>
+                                <td className="px-4 py-2 text-right text-xs font-medium text-slate-600">
+                                  ${it.estimatedCost.toLocaleString('es-MX', { minimumFractionDigits: 2 })}
+                                </td>
+                                <td className="px-2 py-2 text-right">
+                                  {it.isExtra && it.extraId && (
+                                    <button
+                                      type="button"
+                                      onClick={() => removeExtra(recipe.id, it.extraId!)}
+                                      className="p-1 text-red-500 hover:bg-red-50 rounded"
+                                      title="Quitar ingrediente extra"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         </div>
       )}
@@ -1457,7 +1922,6 @@ export default function RecipeCalculatorView({
               </select>
             </div>
 
-            {/* Metadata & yield params */}
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-slate-50 p-3.5 rounded-xl border border-slate-200">
               <div>
                 <label className="block text-[11px] font-bold text-slate-600">Rendimiento estándar / 100</label>
@@ -1509,7 +1973,6 @@ export default function RecipeCalculatorView({
               </div>
             </div>
 
-            {/* Ingredientes de la receta */}
             <div className="space-y-2">
               <div className="flex items-center justify-between">
                 <div className="text-xs font-bold uppercase tracking-wider text-slate-500">
