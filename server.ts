@@ -102,6 +102,9 @@ import {
   getNextSundayNoonMx
 } from './server/clientAnalysisService.ts';
 import {
+  generateClientAnalysisPdfBuffer
+} from './server/clientAnalysisPdfService.ts';
+import {
   syncRoutePlanToGoogleSheet
 } from './server/routePlansSheetService.ts';
 import {
@@ -164,7 +167,8 @@ import {
 } from './server/nominaService.ts';
 import {
   listFormatosFilesForRole,
-  downloadFormatoFile
+  downloadFormatoFile,
+  invalidateFormatosCache
 } from './server/formatosDriveService.ts';
 
 const PAYROLLS_FILE = 'payrolls_store.json';
@@ -992,6 +996,8 @@ async function startServer() {
         trigger: 'cron_domingo_12pm',
         syncToSheet: true
       });
+      await generateClientAnalysisPdfBuffer(result).catch(() => {});
+      invalidateFormatosCache();
       console.log(
         `[Cron Dominical 12:00 PM MX] ✅ Análisis actualizado: ${result.summary.totalClients} clientes (Activos: ${result.summary.byStatus.activo}, En Riesgo: ${result.summary.byStatus.en_riesgo}, Críticos: ${result.summary.byStatus.critico}, Dormidos: ${result.summary.byStatus.dormido}, Sin Venta 200d: ${result.summary.byStatus.sin_venta}, Zona Apagada: ${result.summary.byStatus.zona_apagada}).`
       );
@@ -3634,11 +3640,34 @@ async function startServer() {
         trigger: `manual:${actor}`,
         syncToSheet: true
       });
+      await generateClientAnalysisPdfBuffer(data).catch(() => {});
+      invalidateFormatosCache();
       res.setHeader('Cache-Control', 'no-store');
       res.json({ success: true, ...data });
     } catch (err: any) {
       console.error('[POST /api/clients/analysis/refresh] Error:', err);
       res.status(500).json({ success: false, error: err?.message || 'Error actualizando análisis de clientes.' });
+    }
+  });
+
+  app.get('/api/clients/analysis/pdf', async (_req, res) => {
+    try {
+      let data = loadLocalClientAnalysis();
+      if (!data) {
+        data = await refreshClientAnalysis200d({
+          state: loadState(),
+          trigger: 'pdf_on_demand',
+          syncToSheet: false
+        });
+      }
+      const pdfBuffer = await generateClientAnalysisPdfBuffer(data);
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', 'attachment; filename="Depuracion_Clientes_Rutas_Trujillos.pdf"');
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(pdfBuffer);
+    } catch (err: any) {
+      console.error('[GET /api/clients/analysis/pdf] Error:', err);
+      res.status(500).json({ success: false, error: err?.message || 'Error generando PDF del análisis de clientes.' });
     }
   });
 

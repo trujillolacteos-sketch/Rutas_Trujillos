@@ -1,7 +1,21 @@
 import { getGoogleAccessToken } from './googleCredentials.ts';
+import { loadLocalClientAnalysis, refreshClientAnalysis200d } from './clientAnalysisService.ts';
+import { generateClientAnalysisPdfBuffer } from './clientAnalysisPdfService.ts';
 
 export const FORMATOS_DRIVE_FOLDER_ID =
   process.env.FORMATOS_DRIVE_FOLDER_ID || '1s1yiQiogQjQ3pYAHBkBoptDwF15QYyEO';
+
+export const DEPURACION_CLIENTES_DRIVE_FILE_ID = '197yNi8L_iEIJCLf_XTNrwfYnn5Vi39TR';
+
+function isDepuracionClientesFormato(item: Pick<FormatoFileItem, 'id' | 'name'>): boolean {
+  if (item.id === DEPURACION_CLIENTES_DRIVE_FILE_ID) return true;
+  const n = normalizeMatch(item.name);
+  return n.includes('depuracion') && n.includes('clientes') && n.endsWith('.pdf');
+}
+
+export function invalidateFormatosCache(): void {
+  _cache = null;
+}
 
 const DRIVE_READONLY_SCOPES = ['https://www.googleapis.com/auth/drive.readonly'];
 
@@ -353,6 +367,20 @@ export async function listFormatosFiles(forceRefresh = false): Promise<{
 
   await listFolderRecursive(token, FORMATOS_DRIVE_FOLDER_ID, '', 0, items, foldersSet);
 
+  // Reflejar la fecha más reciente del Análisis de Clientes 200d en el formato dinámico de Depuración
+  const latestAnalysis = loadLocalClientAnalysis();
+  if (latestAnalysis?.generatedAt) {
+    for (const item of items) {
+      if (isDepuracionClientesFormato(item)) {
+        const analysisTime = new Date(latestAnalysis.generatedAt).getTime();
+        const driveTime = item.modifiedTime ? new Date(item.modifiedTime).getTime() : 0;
+        if (analysisTime > driveTime) {
+          item.modifiedTime = latestAnalysis.generatedAt;
+        }
+      }
+    }
+  }
+
   items.sort((a, b) => {
     if (a.folderPath !== b.folderPath) return a.folderPath.localeCompare(b.folderPath, 'es');
     return a.name.localeCompare(b.name, 'es');
@@ -453,6 +481,24 @@ export async function downloadFormatoFile(
       new Error('Acceso restringido: este formato no está autorizado para tu rol.'),
       { statusCode: 403 }
     );
+  }
+
+  // Formato dinámico auto-actualizable (Domingos 12:00 PM / 200 días + Zonas Apagadas):
+  // Siempre entrega el PDF recién generado con el corte más reciente del Análisis de Clientes.
+  if (isDepuracionClientesFormato(item)) {
+    try {
+      const analysis = loadLocalClientAnalysis();
+      if (analysis) {
+        const pdfBuffer = await generateClientAnalysisPdfBuffer(analysis);
+        return {
+          buffer: pdfBuffer,
+          contentType: 'application/pdf',
+          filename: sanitizeDownloadFilename(item.name, 'pdf'),
+        };
+      }
+    } catch (pdfErr: any) {
+      console.warn('[formatosDriveService] Aviso generando PDF dinámico de Depuración, usando respaldo Drive:', pdfErr.message);
+    }
   }
 
   const token = await getGoogleAccessToken(DRIVE_READONLY_SCOPES);

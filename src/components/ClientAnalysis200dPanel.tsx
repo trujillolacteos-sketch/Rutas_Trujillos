@@ -10,6 +10,7 @@ import {
   Download,
   ExternalLink,
   FileSpreadsheet,
+  FileText,
   MapPinOff,
   Moon,
   PowerOff,
@@ -405,6 +406,17 @@ export default function ClientAnalysis200dPanel({
               <FileSpreadsheet className="w-3.5 h-3.5" />
               <span>Ver en Sheets</span>
               <ExternalLink className="w-3 h-3" />
+            </a>
+
+            <a
+              href="/api/clients/analysis/pdf"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 px-3 py-2 bg-rose-500/20 hover:bg-rose-500/30 text-rose-100 border border-rose-400/40 rounded-xl text-xs font-bold transition-all"
+              title="Descargar formato imprimible Carta con corte a 200 días y Zonas Apagadas"
+            >
+              <FileText className="w-3.5 h-3.5" />
+              <span>PDF (Carta)</span>
             </a>
 
             <button
