@@ -97,6 +97,11 @@ import {
   getMasterClientsCatalog
 } from './server/clientsSheetService.ts';
 import {
+  loadLocalClientAnalysis,
+  refreshClientAnalysis200d,
+  getNextSundayNoonMx
+} from './server/clientAnalysisService.ts';
+import {
   syncRoutePlanToGoogleSheet
 } from './server/routePlansSheetService.ts';
 import {
@@ -977,6 +982,43 @@ async function startServer() {
     }
   }, { timezone: 'America/Mexico_City' });
 
+  // Automated Weekly Cron every Sunday at 12:00 PM (Mediodía hora México):
+  // Actualización automática del Análisis de Clientes (ventana 200 días + zonas apagadas)
+  cron.schedule('0 12 * * 0', async () => {
+    console.log('[Cron Dominical 12:00 PM MX] Actualizando Análisis de Clientes (200 días + Zonas Apagadas)...');
+    try {
+      const result = await refreshClientAnalysis200d({
+        state: loadState(),
+        trigger: 'cron_domingo_12pm',
+        syncToSheet: true
+      });
+      console.log(
+        `[Cron Dominical 12:00 PM MX] ✅ Análisis actualizado: ${result.summary.totalClients} clientes (Activos: ${result.summary.byStatus.activo}, En Riesgo: ${result.summary.byStatus.en_riesgo}, Críticos: ${result.summary.byStatus.critico}, Dormidos: ${result.summary.byStatus.dormido}, Sin Venta 200d: ${result.summary.byStatus.sin_venta}, Zona Apagada: ${result.summary.byStatus.zona_apagada}).`
+      );
+    } catch (err: any) {
+      console.error('[Cron Dominical 12:00 PM MX] Error en actualización automática de análisis de clientes:', err.message);
+    }
+  }, { timezone: 'America/Mexico_City' });
+
+  // Precarga en segundo plano del Análisis de Clientes (200 días) si no existe caché local al arrancar
+  if (!loadLocalClientAnalysis()) {
+    setTimeout(() => {
+      refreshClientAnalysis200d({
+        state: loadState(),
+        trigger: 'startup_warmup',
+        syncToSheet: false
+      })
+        .then((res) =>
+          console.log(
+            `[clientAnalysisService] Precarga inicial lista: ${res.summary.totalClients} clientes (${res.summary.byStatus.zona_apagada} en Zona Apagada).`
+          )
+        )
+        .catch((err: any) =>
+          console.warn('[clientAnalysisService] Aviso en precarga inicial:', err.message)
+        );
+    }, 8000);
+  }
+
   const PORT = parseInt(String(process.env.PORT || 3000), 10);
 
   // Sync / Calculate Routes
@@ -1413,6 +1455,17 @@ async function startServer() {
     saveZonesToGoogleSheet(state).catch(e => {
       console.error('[zonesSheetService] Error asíncrono guardando zonas en Google Sheets:', e.message);
     });
+
+    // Si se cambiaron zonas apagadas, actualizar el Análisis de Clientes 200d en segundo plano
+    if (disabledZones !== undefined) {
+      refreshClientAnalysis200d({
+        state,
+        trigger: 'zones_updated',
+        syncToSheet: true
+      }).catch(e => {
+        console.warn('[clientAnalysisService] Error recalculando análisis tras cambio de zonas:', e.message);
+      });
+    }
 
     res.json({ success: true, disabledZones: state.disabledZones, zoneOverrides: state.zoneOverrides });
   });
@@ -3535,6 +3588,57 @@ async function startServer() {
       res.json({ success: true, validation });
     } catch (err: any) {
       res.status(400).json({ success: false, message: err?.message || 'Error al validar captura.' });
+    }
+  });
+
+  // =========================================================================
+  // ANÁLISIS DE CLIENTES (200 DÍAS + ZONAS APAGADAS + CRON DOMINGO 12:00 PM)
+  // =========================================================================
+  app.get('/api/clients/analysis', async (req, res) => {
+    try {
+      const force = String(req.query.refresh || '') === '1' || String(req.query.refresh || '') === 'true';
+      let data = force ? null : loadLocalClientAnalysis();
+      if (!data) {
+        data = await refreshClientAnalysis200d({
+          state: loadState(),
+          trigger: force ? 'manual_query' : 'initial_fetch',
+          syncToSheet: force
+        });
+      } else {
+        data = {
+          ...data,
+          nextScheduledRunMx: getNextSundayNoonMx()
+        };
+      }
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ success: true, ...data });
+    } catch (err: any) {
+      console.error('[GET /api/clients/analysis] Error:', err);
+      res.status(500).json({ success: false, error: err?.message || 'Error cargando análisis de clientes.' });
+    }
+  });
+
+  app.post('/api/clients/analysis/refresh', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const effectiveRole = await resolveRecipesEditorRole(req);
+      const allowed = ['admin', 'gerencia', 'supervisor', 'supervisor_rutas', 'supervisor_produccion'];
+      if (!allowed.includes(effectiveRole)) {
+        return res.status(403).json({
+          success: false,
+          error: `Acceso restringido: Solo Gerencia, Administración o Supervisión pueden actualizar manualmente el análisis de clientes (rol detectado: ${effectiveRole || 'ninguno'}).`
+        });
+      }
+      const actor = String(req.headers['x-username'] || req.user?.email || req.user?.uid || effectiveRole);
+      const data = await refreshClientAnalysis200d({
+        state: loadState(),
+        trigger: `manual:${actor}`,
+        syncToSheet: true
+      });
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ success: true, ...data });
+    } catch (err: any) {
+      console.error('[POST /api/clients/analysis/refresh] Error:', err);
+      res.status(500).json({ success: false, error: err?.message || 'Error actualizando análisis de clientes.' });
     }
   });
 

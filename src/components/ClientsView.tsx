@@ -30,8 +30,10 @@ import {
   Database,
   ShieldCheck,
   Info,
-  RotateCcw
+  RotateCcw,
+  Activity
 } from "lucide-react";
+import ClientAnalysis200dPanel from "./ClientAnalysis200dPanel";
 
 export default function ClientsView({
   state,
@@ -51,7 +53,7 @@ export default function ClientsView({
   }, [isOperator, user, state.routes]);
 
   const [activeTab, setActiveTab] = useState<
-    "directorio" | "missing" | "duplicates" | "isolated"
+    "directorio" | "analisis" | "missing" | "duplicates" | "isolated"
   >("directorio");
   const [searchTerm, setSearchTerm] = useState("");
   const [statusFilter, setStatusFilter] = useState<"all" | "missing" | "valid">(
@@ -571,6 +573,17 @@ export default function ClientsView({
             </span>
           </button>
           <button
+            onClick={() => setActiveTab("analisis")}
+            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-bold whitespace-nowrap transition-colors ${activeTab === "analisis" ? "bg-indigo-600 text-white shadow-md" : "bg-white border border-indigo-200 text-indigo-700 hover:bg-indigo-50"}`}
+          >
+            <Activity className="w-4 h-4" /> Análisis 200d
+            <span
+              className={`px-2 py-0.5 rounded-full text-[11px] font-black ${activeTab === "analisis" ? "bg-indigo-700/60 text-white" : "bg-indigo-100 text-indigo-700"}`}
+            >
+              Auto Dom 12h
+            </span>
+          </button>
+          <button
             onClick={() => setActiveTab("missing")}
             className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-bold whitespace-nowrap transition-colors ${activeTab === "missing" ? "bg-amber-500 text-white shadow-md" : "bg-white border border-slate-200 text-slate-600 hover:bg-slate-50"}`}
           >
@@ -605,6 +618,18 @@ export default function ClientsView({
           </button>
         </div>
       </header>
+
+      {activeTab === "analisis" && (
+        <ClientAnalysis200dPanel
+          isGerenciaOrAdmin={isGerenciaOrAdmin}
+          user={user}
+          role={role}
+          onSelectClientId={(clientId) => {
+            const found = state.clients.find((c) => c.id === clientId);
+            if (found) openClientModal(found);
+          }}
+        />
+      )}
 
       {activeTab === "directorio" && (
         <div className="bg-white rounded-3xl border border-slate-200 shadow-sm overflow-hidden flex flex-col flex-1">
