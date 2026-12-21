@@ -847,7 +847,7 @@ export async function syncLineReportToProductionLot(report: any): Promise<{ lote
     applicableCategories,
     lote,
     kgTotal: kgObtenidos,
-    costoTotal,
+    costoTotal: totalCosto,
     costoPorKg,
     ajusteCrema,
     rancho: report.ranchoEntera || report.ranchoDescremada || 'Rancho La Estrella',

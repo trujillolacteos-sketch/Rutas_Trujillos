@@ -1,36 +1,40 @@
-import React, { useEffect, useState, useRef } from 'react';
+import React, { useEffect, useState, useRef, lazy, Suspense } from 'react';
 import { apiFetch } from './lib/api';
 import { flushOfflineQueue, getOfflineQueue, getPendingVisitStatusMap } from './lib/offlineQueue';
 import { AppState, PlannedVisit, ClientData } from './types';
 import { Truck, Route, LayoutDashboard, Map, Map as MapIcon, Bell, Settings as SettingsIcon, LogOut, CheckCircle2, Navigation, AlertTriangle, RefreshCw, Users, Clock, DollarSign, BarChart3, Factory, ShoppingCart, Layers, Boxes, Activity, PackageCheck, Calculator, FileText, TrendingUp, FolderDown } from 'lucide-react';
 import { motion } from 'motion/react';
 
-// Subcomponents
-import DashboardView from './components/DashboardView';
-import PlannerView from './components/PlannerView';
-import AlertsView from './components/AlertsView';
-import SettingsView from './components/SettingsView';
-import ZonesView from './components/ZonesView';
-import ClientsView from './components/ClientsView';
-import ReportsView from './components/ReportsView';
-import SalesReportView from './components/SalesReportView';
-import LiveRouteMonitor from './components/LiveRouteMonitor';
+// Subcomponents cargados bajo demanda (Code-Splitting para reducir carga inicial y RAM en móviles/PC)
 import ErrorBoundary from './ErrorBoundary';
 import { useAuth } from './hooks/useAuth';
-import CommissionsView from './components/CommissionsView';
-import ProductionPipelineView from './components/ProductionPipelineView';
-import PurchasesView from './components/PurchasesView';
-import SuppliesInventoryView from './components/SuppliesInventoryView';
-import ProductionKpisView from './components/ProductionKpisView';
-import ProductionForecastView from './components/ProductionForecastView';
-import ContabilidadView from './components/ContabilidadView';
-import EstadoResultadosView from './components/EstadoResultadosView';
-import RecursosHumanosView from './components/RecursosHumanosView';
-import ChecadasView from './components/ChecadasView';
-import { NominaRecibosView } from './components/NominaRecibosView';
-import FormatosView from './components/FormatosView';
-import RecipeCalculatorView, { CalculatorPrefillPayload } from './components/RecipeCalculatorView';
+import type { CalculatorPrefillPayload } from './components/RecipeCalculatorView';
 import { auth } from './lib/firebase';
+
+const DashboardView = lazy(() => import('./components/DashboardView'));
+const PlannerView = lazy(() => import('./components/PlannerView'));
+const AlertsView = lazy(() => import('./components/AlertsView'));
+const SettingsView = lazy(() => import('./components/SettingsView'));
+const ZonesView = lazy(() => import('./components/ZonesView'));
+const ClientsView = lazy(() => import('./components/ClientsView'));
+const ReportsView = lazy(() => import('./components/ReportsView'));
+const SalesReportView = lazy(() => import('./components/SalesReportView'));
+const LiveRouteMonitor = lazy(() => import('./components/LiveRouteMonitor'));
+const CommissionsView = lazy(() => import('./components/CommissionsView'));
+const ProductionPipelineView = lazy(() => import('./components/ProductionPipelineView'));
+const PurchasesView = lazy(() => import('./components/PurchasesView'));
+const SuppliesInventoryView = lazy(() => import('./components/SuppliesInventoryView'));
+const ProductionKpisView = lazy(() => import('./components/ProductionKpisView'));
+const ProductionForecastView = lazy(() => import('./components/ProductionForecastView'));
+const ContabilidadView = lazy(() => import('./components/ContabilidadView'));
+const EstadoResultadosView = lazy(() => import('./components/EstadoResultadosView'));
+const RecursosHumanosView = lazy(() => import('./components/RecursosHumanosView'));
+const ChecadasView = lazy(() => import('./components/ChecadasView'));
+const NominaRecibosView = lazy(() =>
+  import('./components/NominaRecibosView').then((m) => ({ default: m.NominaRecibosView }))
+);
+const FormatosView = lazy(() => import('./components/FormatosView'));
+const RecipeCalculatorView = lazy(() => import('./components/RecipeCalculatorView'));
 
 
 function App() {
@@ -97,7 +101,6 @@ function App() {
           data.visits = data.visits.map((v: any) => pendingMap[v.id] ? { ...v, status: pendingMap[v.id] } : v);
         }
         setState(data);
-        localStorage.setItem('offline_state', JSON.stringify(data));
         setLoading(false);
         setIsOffline(false);
         if (getOfflineQueue().length > 0) {
@@ -115,11 +118,14 @@ function App() {
   };
 
   const stateRef = useRef(state);
+  const deltaInFlightRef = useRef(false);
   useEffect(() => {
     stateRef.current = state;
   }, [state]);
 
   const fetchDelta = () => {
+    if (deltaInFlightRef.current) return;
+    deltaInFlightRef.current = true;
     const since = Date.now() - 15 * 60 * 1000; // 15 mins
     const currentVersion = stateRef.current?.stateVersion || 0;
     apiFetch(`/api/data/delta?since=${since}&version=${currentVersion}`, { cache: 'no-store' })
@@ -129,10 +135,23 @@ function App() {
           setIsOffline(true);
           return;
         }
+        setLoading(false);
+        setIsOffline(false);
+
+        // Si el servidor confirma que nada cambió, evitar clonar arreglos y re-renderizar toda la app
+        const hasVisitUpdates = Array.isArray(delta.visits) && delta.visits.length > 0;
+        const hasLogUpdates = Array.isArray(delta.trackingLogs) && delta.trackingLogs.length > 0;
+        if (!delta.needsFullSync && (delta.unchanged || (!hasVisitUpdates && !hasLogUpdates))) {
+          if (getOfflineQueue().length > 0) {
+            syncOfflinePending();
+          }
+          return;
+        }
+
         const pendingMap = getPendingVisitStatusMap();
         setState(prev => {
           const newVisits = [...prev.visits];
-          if (delta.visits) {
+          if (hasVisitUpdates) {
              delta.visits.forEach((dv: any) => {
                const protectedVisit = pendingMap[dv.id] ? { ...dv, status: pendingMap[dv.id] } : dv;
                const idx = newVisits.findIndex(v => v.id === dv.id);
@@ -140,16 +159,28 @@ function App() {
                else newVisits.push(protectedVisit);
              });
           }
-          // Sincronizar trackingLogs (Mente Colmena en tiempo real)
-          const newLogs = [...(prev.trackingLogs || [])];
-          if (delta.trackingLogs && Array.isArray(delta.trackingLogs)) {
+          // Sincronizar trackingLogs (Mente Colmena en tiempo real) con búsqueda O(1) en lugar de O(n²)
+          let newLogs = prev.trackingLogs || [];
+          if (hasLogUpdates) {
+            const existingKeys = new Set<string>();
+            for (const l of newLogs) {
+              if (l.id) existingKeys.add(`id:${l.id}`);
+              existingKeys.add(`ts:${l.timestamp}:${l.routeId}`);
+            }
+            const toAdd: any[] = [];
             delta.trackingLogs.forEach((dl: any) => {
-              const exists = newLogs.some(l => (l.id && l.id === dl.id) || (l.timestamp === dl.timestamp && l.routeId === dl.routeId));
-              if (!exists) newLogs.push(dl);
+              const idKey = dl.id ? `id:${dl.id}` : '';
+              const tsKey = `ts:${dl.timestamp}:${dl.routeId}`;
+              if ((idKey && existingKeys.has(idKey)) || existingKeys.has(tsKey)) return;
+              if (idKey) existingKeys.add(idKey);
+              existingKeys.add(tsKey);
+              toAdd.push(dl);
             });
+            if (toAdd.length > 0) {
+              newLogs = [...newLogs, ...toAdd];
+            }
           }
 
-          let newState: AppState;
           if (delta.needsFullSync) {
             if (prev.stateVersion && delta.stateVersion && delta.stateVersion < prev.stateVersion) {
               return prev;
@@ -158,10 +189,10 @@ function App() {
             const fullVisits = Array.isArray(delta.visits)
               ? delta.visits.map((dv: any) => (pendingMap[dv.id] ? { ...dv, status: pendingMap[dv.id] } : dv))
               : newVisits;
-            newState = {
+            return {
               ...prev,
               visits: fullVisits,
-              trackingLogs: newLogs,
+              trackingLogs: Array.isArray(delta.trackingLogs) ? delta.trackingLogs : newLogs,
               users: delta.users || prev.users,
               settings: delta.settings || prev.settings,
               routes: delta.routes || prev.routes,
@@ -172,25 +203,24 @@ function App() {
               zoneOverrides: delta.zoneOverrides || prev.zoneOverrides,
               stateVersion: delta.stateVersion || prev.stateVersion,
             };
-          } else {
-            newState = {
-              ...prev,
-              visits: newVisits,
-              trackingLogs: newLogs,
-              stateVersion: delta.stateVersion || prev.stateVersion
-            };
           }
-          localStorage.setItem('offline_state', JSON.stringify(newState));
-          return newState;
+
+          return {
+            ...prev,
+            visits: newVisits,
+            trackingLogs: newLogs,
+            stateVersion: delta.stateVersion || prev.stateVersion
+          };
         });
-        setLoading(false);
-        setIsOffline(false);
         if (getOfflineQueue().length > 0) {
           syncOfflinePending();
         }
       })
-      .catch(e => {
+      .catch(() => {
         setIsOffline(true);
+      })
+      .finally(() => {
+        deltaInFlightRef.current = false;
       });
   };
 
@@ -201,9 +231,18 @@ function App() {
       syncOfflinePending();
       fetchDelta();
     };
+    const handleVisibilityChange = () => {
+      // Al volver a la pestaña/app desde segundo plano, sincronizar al instante
+      if (!document.hidden && navigator.onLine) {
+        fetchDelta();
+      }
+    };
     window.addEventListener('online', handleOnline);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
 
     const interval = setInterval(() => {
+      // Ahorra batería, datos móviles y CPU del servidor pausando el polling en segundo plano
+      if (document.hidden) return;
       if (navigator.onLine) {
         fetchDelta();
       } else {
@@ -214,13 +253,38 @@ function App() {
     return () => {
       clearInterval(interval);
       window.removeEventListener('online', handleOnline);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
   }, []);
 
+  // Persistencia offline única y con debounce (evita congelar el navegador y exceder cuota de localStorage)
   useEffect(() => {
-    if (state.clients.length > 0 || state.visits.length > 0) {
-      localStorage.setItem('offline_state', JSON.stringify(state));
-    }
+    if (state.clients.length === 0 && state.visits.length === 0) return;
+    const timer = window.setTimeout(() => {
+      try {
+        const offlineSnapshot = {
+          ...state,
+          // Conserva los últimos 250 logs en caché local para evitar llenar los 5MB de localStorage
+          trackingLogs: Array.isArray(state.trackingLogs) ? state.trackingLogs.slice(-250) : [],
+          syncLogs: Array.isArray(state.syncLogs) ? state.syncLogs.slice(-30) : [],
+        };
+        localStorage.setItem('offline_state', JSON.stringify(offlineSnapshot));
+      } catch {
+        // Fallback ligero si el dispositivo tiene poco espacio en localStorage
+        try {
+          localStorage.setItem(
+            'offline_state',
+            JSON.stringify({
+              ...state,
+              trackingLogs: [],
+              syncLogs: [],
+              routeGeometries: {},
+            })
+          );
+        } catch {}
+      }
+    }, 1200);
+    return () => window.clearTimeout(timer);
   }, [state]);
 
   const handleLogin = async (e: React.FormEvent) => {
@@ -1114,6 +1178,14 @@ function App() {
             </div>
           ) : (
             <ErrorBoundary>
+              <Suspense
+                fallback={
+                  <div className="flex items-center justify-center py-20 text-slate-500 gap-2.5 text-sm font-medium">
+                    <RefreshCw className="w-5 h-5 animate-spin text-blue-600" />
+                    <span>Cargando módulo...</span>
+                  </div>
+                }
+              >
               {activeTab === 'dashboard' && showDashboard && <DashboardView state={state} role={role} user={user} />}
               {activeTab === 'planner' && showPlanner && <PlannerView state={state} role={role} user={user} setState={setState} />}
               {activeTab === 'clientes' && showClientes && <ClientsView state={state} setState={setState} role={role} user={user} />}
@@ -1160,6 +1232,7 @@ function App() {
               {activeTab === 'checadas' && showChecadas && <ChecadasView token={token!} role={role} user={user} />}
               {activeTab === 'nomina' && showNomina && <NominaRecibosView token={token!} role={role} user={user} />}
               {activeTab === 'formatos' && showFormatos && <FormatosView role={role} user={user} />}
+              </Suspense>
             </ErrorBoundary>
           )}
         </div>

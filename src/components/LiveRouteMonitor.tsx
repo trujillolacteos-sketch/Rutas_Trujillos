@@ -56,7 +56,13 @@ export default function LiveRouteMonitor({ state, setState }: LiveRouteMonitorPr
   const [showLiveMapModal, setShowLiveMapModal] = useState(false);
   const [showGpsLogsModal, setShowGpsLogsModal] = useState(false);
   const [logRouteFilter, setLogRouteFilter] = useState<number | 'ALL'>('ALL');
+  const [showAllLogs, setShowAllLogs] = useState(false);
   const [focusedRouteId, setFocusedRouteId] = useState<number | null>(null);
+
+  const authorizedRoutes = useMemo(
+    () => (state.routes || []).filter((r) => r.isAuthorized !== false && r.isDelivery !== false),
+    [state.routes]
+  );
 
   // Get current day name for filtering today's visits
   const currentDayName = useMemo(() => {
@@ -68,7 +74,6 @@ export default function LiveRouteMonitor({ state, setState }: LiveRouteMonitorPr
   // Compute live status per route
   const routesStatus = useMemo(() => {
     const now = Date.now();
-    const authorizedRoutes = state.routes.filter((r) => r.isAuthorized !== false && r.isDelivery !== false);
 
     return authorizedRoutes.map((route) => {
       // Find all tracking logs for this route
@@ -488,48 +493,66 @@ export default function LiveRouteMonitor({ state, setState }: LiveRouteMonitorPr
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {((state.trackingLogs || [])
-                    .filter(l => logRouteFilter === 'ALL' || l.routeId === logRouteFilter)
-                    .slice()
-                    .reverse())
-                    .map((log) => {
-                      const r = (state.routes || []).find(rt => rt.id === log.routeId);
-                      const isAlert = log.type === 'PAUSA_PROLONGADA' || log.type === 'PANTALLA_MINIMIZADA';
-                      return (
-                        <tr key={log.id} className={`hover:bg-slate-50/80 transition-colors ${isAlert ? 'bg-amber-50/30' : ''}`}>
-                          <td className="py-2.5 px-3 whitespace-nowrap text-slate-600 font-medium">
-                            {new Date(log.timestamp).toLocaleString('es-MX', { dateStyle: 'short', timeStyle: 'medium' })}
-                          </td>
-                          <td className="py-2.5 px-3 font-bold text-slate-800">
-                            {r ? r.name : `Ruta ${log.routeId}`}
-                          </td>
-                          <td className="py-2.5 px-3">
-                            <span
-                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                                log.type === 'PAUSA_PROLONGADA'
-                                  ? 'bg-rose-100 text-rose-800 border border-rose-300'
-                                  : log.type === 'PANTALLA_MINIMIZADA'
-                                  ? 'bg-amber-100 text-amber-800 border border-amber-300'
-                                  : log.type === 'VISITA_CLIENTE'
-                                  ? 'bg-emerald-100 text-emerald-800'
-                                  : 'bg-blue-100 text-blue-800'
-                              }`}
-                            >
-                              {log.type}
-                            </span>
-                          </td>
-                          <td className="py-2.5 px-3 text-slate-600">
-                            {log.duration ? `${Math.round(log.duration / 60)} min` : '---'}
-                          </td>
-                          <td className="py-2.5 px-3 font-mono text-[11px] text-slate-500">
-                            {log.lat ? `${log.lat.toFixed(4)}, ${log.lng.toFixed(4)}` : 'Sin GPS'}
-                          </td>
-                          <td className="py-2.5 px-3 text-slate-700 max-w-xs truncate" title={log.notes || ''}>
-                            {log.notes || '---'}
-                          </td>
-                        </tr>
-                      );
-                    })}
+                  {(() => {
+                    const filtered = (state.trackingLogs || [])
+                      .filter(l => logRouteFilter === 'ALL' || l.routeId === logRouteFilter)
+                      .slice()
+                      .reverse();
+                    const visible = showAllLogs ? filtered : filtered.slice(0, 250);
+                    return (
+                      <>
+                        {visible.map((log) => {
+                          const r = (state.routes || []).find(rt => rt.id === log.routeId);
+                          const isAlert = log.type === 'evasion' || log.type === 'omision' || log.type === 'parada';
+                          return (
+                            <tr key={log.id} className={`hover:bg-slate-50/80 transition-colors ${isAlert ? 'bg-amber-50/30' : ''}`}>
+                              <td className="py-2.5 px-3 whitespace-nowrap text-slate-600 font-medium">
+                                {new Date(log.timestamp).toLocaleString('es-MX', { dateStyle: 'short', timeStyle: 'medium' })}
+                              </td>
+                              <td className="py-2.5 px-3 font-bold text-slate-800">
+                                {r ? r.name : `Ruta ${log.routeId}`}
+                              </td>
+                              <td className="py-2.5 px-3">
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                                    log.type === 'evasion' || log.type === 'omision'
+                                      ? 'bg-rose-100 text-rose-800 border border-rose-300'
+                                      : log.type === 'parada'
+                                      ? 'bg-amber-100 text-amber-800 border border-amber-300'
+                                      : 'bg-blue-100 text-blue-800'
+                                  }`}
+                                >
+                                  {log.type}
+                                </span>
+                              </td>
+                              <td className="py-2.5 px-3 text-slate-600">
+                                {log.duration ? `${Math.round(log.duration / 60)} min` : '---'}
+                              </td>
+                              <td className="py-2.5 px-3 font-mono text-[11px] text-slate-500">
+                                {log.lat ? `${log.lat.toFixed(4)}, ${log.lng.toFixed(4)}` : 'Sin GPS'}
+                              </td>
+                              <td className="py-2.5 px-3 text-slate-700 max-w-xs truncate" title={log.notes || log.reason || ''}>
+                                {log.notes || log.reason || '---'}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                        {!showAllLogs && filtered.length > 250 && (
+                          <tr>
+                            <td colSpan={6} className="py-3 text-center bg-slate-50">
+                              <button
+                                type="button"
+                                onClick={() => setShowAllLogs(true)}
+                                className="px-4 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-bold"
+                              >
+                                Mostrar los {filtered.length - 250} eventos restantes ({filtered.length} total)
+                              </button>
+                            </td>
+                          </tr>
+                        )}
+                      </>
+                    );
+                  })()}
                 </tbody>
               </table>
             </div>

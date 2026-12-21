@@ -53,7 +53,32 @@ export function decryptPayload(packedString: string, customPassphrase?: string):
 }
 
 /**
- * Guarda una copia local cifrada automáticamente
+ * Versión asíncrona no bloqueante de encryptPayload (usa crypto.scrypt en libuv threadpool
+ * para no congelar el Event Loop del servidor al guardar respaldos).
+ */
+export async function encryptPayloadAsync(data: any, customPassphrase?: string): Promise<string> {
+  const secret = customPassphrase || DEFAULT_SECRET;
+  const jsonStr = typeof data === 'string' ? data : JSON.stringify(data);
+
+  const salt = crypto.randomBytes(16);
+  const iv = crypto.randomBytes(12);
+  const key = await new Promise<Buffer>((resolve, reject) => {
+    crypto.scrypt(secret, salt, 32, (err, derivedKey) => {
+      if (err) reject(err);
+      else resolve(derivedKey);
+    });
+  });
+
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  let encrypted = cipher.update(jsonStr, 'utf8', 'hex');
+  encrypted += cipher.final('hex');
+  const authTag = cipher.getAuthTag();
+
+  return `${salt.toString('hex')}.${iv.toString('hex')}.${authTag.toString('hex')}.${encrypted}`;
+}
+
+/**
+ * Guarda una copia local cifrada automáticamente (síncrona, para respaldo explícito o apagado)
  */
 export function saveLocalEncryptedBackup(state: any): void {
   try {
@@ -61,6 +86,26 @@ export function saveLocalEncryptedBackup(state: any): void {
     fs.writeFileSync(ENCRYPTED_BACKUP_FILE, encryptedData, 'utf8');
   } catch (err: any) {
     console.warn('Notice: could not save local encrypted backup:', err.message);
+  }
+}
+
+let _encWriteInFlight = false;
+
+/**
+ * Guarda una copia local cifrada de forma asíncrona y atómica sin bloquear el Event Loop.
+ */
+export async function saveLocalEncryptedBackupAsync(stateOrJson: any): Promise<void> {
+  if (_encWriteInFlight) return;
+  _encWriteInFlight = true;
+  try {
+    const encryptedData = await encryptPayloadAsync(stateOrJson);
+    const tmpFile = `${ENCRYPTED_BACKUP_FILE}.tmp`;
+    await fs.promises.writeFile(tmpFile, encryptedData, 'utf8');
+    await fs.promises.rename(tmpFile, ENCRYPTED_BACKUP_FILE);
+  } catch (err: any) {
+    console.warn('Notice: could not save async encrypted backup:', err.message);
+  } finally {
+    _encWriteInFlight = false;
   }
 }
 

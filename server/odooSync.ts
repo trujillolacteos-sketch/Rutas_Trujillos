@@ -69,23 +69,38 @@ function getCommissionSettings() {
 }
 
 const COMMISSIONS_FILE = 'commissions_store.json';
+let _commissionsCache: any[] | null = null;
+let _commissionsSyncInFlight = false;
+let _posSessionsCheckInFlight = false;
 
 export function loadLocalCommissions(): any[] {
+  if (_commissionsCache) {
+    return _commissionsCache;
+  }
   if (fs.existsSync(COMMISSIONS_FILE)) {
     try {
-      return JSON.parse(fs.readFileSync(COMMISSIONS_FILE, 'utf8'));
+      const parsed = JSON.parse(fs.readFileSync(COMMISSIONS_FILE, 'utf8'));
+      _commissionsCache = Array.isArray(parsed) ? parsed : [];
+      return _commissionsCache;
     } catch (e) {
       console.error('Error reading commissions_store.json:', e);
     }
   }
-  return [];
+  _commissionsCache = [];
+  return _commissionsCache;
 }
 
 export function saveLocalCommissions(records: any[]) {
+  _commissionsCache = Array.isArray(records) ? records : [];
   try {
-    fs.writeFileSync(COMMISSIONS_FILE, JSON.stringify(records, null, 2));
+    const payload = JSON.stringify(_commissionsCache);
+    const tmpFile = `${COMMISSIONS_FILE}.tmp`;
+    fs.promises
+      .writeFile(tmpFile, payload, 'utf8')
+      .then(() => fs.promises.rename(tmpFile, COMMISSIONS_FILE))
+      .catch((e) => console.error('Error saving commissions_store.json:', e));
   } catch (e) {
-    console.error('Error saving commissions_store.json:', e);
+    console.error('Error serializing commissions_store.json:', e);
   }
 }
 
@@ -97,20 +112,31 @@ export function startOdooSync() {
   }, 5000);
 
   cron.schedule('*/15 * * * *', async () => {
+    if (_commissionsSyncInFlight) {
+      console.log('[OdooSync] Sincronización previa en curso, omitiendo ciclo solapado.');
+      return;
+    }
+    _commissionsSyncInFlight = true;
     console.log('Running Odoo Sync...');
     try {
       await syncCommissions();
     } catch (e) {
       console.error('Error in Odoo sync:', e);
+    } finally {
+      _commissionsSyncInFlight = false;
     }
   });
 
   // Reconciliación continua de sesiones abiertas de POS cada 3 minutos
   cron.schedule('*/3 * * * *', async () => {
+    if (_posSessionsCheckInFlight) return;
+    _posSessionsCheckInFlight = true;
     try {
       await ensureOpenSessionsAssignedToRouteDrivers();
     } catch (e) {
       console.error('Error in POS sessions periodic auto-assign:', e);
+    } finally {
+      _posSessionsCheckInFlight = false;
     }
   });
 }

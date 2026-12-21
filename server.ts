@@ -1,6 +1,8 @@
 import express from 'express';
+import compression from 'compression';
 import fs from 'fs';
 import path from 'path';
+import zlib from 'zlib';
 import { createServer as createViteServer } from 'vite';
 import { generateMasterPlan } from './server/algorithm';
 import { optimizeRouteOrderWithRoads } from './server/roadRoutingService.ts';
@@ -21,7 +23,12 @@ let _weeklySyncPromise: Promise<any> | null = null;
 
 import { AppState } from './src/types.ts';
 import { adminDb } from './src/lib/firebase-admin.ts';
-import { encryptPayload, decryptPayload, saveLocalEncryptedBackup } from './server/cryptoBackup.ts';
+import {
+  encryptPayload,
+  decryptPayload,
+  saveLocalEncryptedBackup,
+  saveLocalEncryptedBackupAsync
+} from './server/cryptoBackup.ts';
 import { uploadEncryptedBackupToDrive, startDriveBackupCron } from './server/googleDriveBackup.ts';
 import {
   getProductionConfig,
@@ -912,42 +919,124 @@ export function loadState(): AppState {
   return state;
 }
 
-export function saveState(state: any) {
-  state.stateVersion = Date.now();
-  _cachedState = state;
+// Caché de respuesta serializada + comprimida para GET /api/data (evita re-serializar en cada petición)
+let _apiDataCache: { version: number; jsonStr: string; gzipBuf: Buffer | null } | null = null;
+let _saveDiskTimer: ReturnType<typeof setTimeout> | null = null;
+let _diskWriteInFlight = false;
+let _pendingDiskFlush = false;
+let _lastBackupWriteAt = 0;
+let _lastRemotePersistAt = 0;
+const BACKUP_THROTTLE_MS = 5 * 60 * 1000; // Respaldo backup/cifrado local cada 5 min sin bloquear Event Loop
+const REMOTE_PERSIST_THROTTLE_MS = 15 * 1000; // Evita saturar Firestore/PG en ráfagas de GPS
+
+async function flushStateToDiskAsync(): Promise<void> {
+  if (_diskWriteInFlight) {
+    _pendingDiskFlush = true;
+    return;
+  }
+  const snapshot = _cachedState;
+  if (!snapshot) return;
+
+  _diskWriteInFlight = true;
+  _pendingDiskFlush = false;
   try {
-    fs.writeFileSync(STORE_FILE, JSON.stringify(state, null, 2));
-    fs.writeFileSync('data_store.backup.json', JSON.stringify(state, null, 2));
-    saveLocalEncryptedBackup(state);
+    const serialized = JSON.stringify(snapshot);
+    const tmpFile = `${STORE_FILE}.tmp`;
+    await fs.promises.writeFile(tmpFile, serialized, 'utf8');
+    await fs.promises.rename(tmpFile, STORE_FILE);
+
+    const now = Date.now();
+    if (now - _lastBackupWriteAt >= BACKUP_THROTTLE_MS) {
+      _lastBackupWriteAt = now;
+      const bkpTmp = 'data_store.backup.json.tmp';
+      fs.promises
+        .writeFile(bkpTmp, serialized, 'utf8')
+        .then(() => fs.promises.rename(bkpTmp, 'data_store.backup.json'))
+        .catch(() => {});
+      saveLocalEncryptedBackupAsync(serialized).catch(() => {});
+    }
+
+    if (now - _lastRemotePersistAt >= REMOTE_PERSIST_THROTTLE_MS) {
+      _lastRemotePersistAt = now;
+      try {
+        adminDb.collection('app_state').doc('master_state').set({
+          data: serialized,
+          updated_at: new Date().toISOString()
+        }).catch(() => {});
+      } catch {}
+
+      if (process.env.DATABASE_URL) {
+        pool.query(`
+          INSERT INTO app_state (key, data, updated_at)
+          VALUES ('master_state', $1, NOW())
+          ON CONFLICT (key) DO UPDATE
+          SET data = EXCLUDED.data, updated_at = NOW();
+        `, [serialized]).catch((err: any) => {
+          console.warn("Notice: could not persist state to PostgreSQL:", err.message);
+        });
+      }
+    }
   } catch (e) {
     console.error("Error writing data_store.json", e);
+  } finally {
+    _diskWriteInFlight = false;
+    if (_pendingDiskFlush) {
+      _pendingDiskFlush = false;
+      setImmediate(() => {
+        flushStateToDiskAsync().catch(() => {});
+      });
+    }
   }
+}
 
-
-  // Google Cloud Firestore persistence
+function flushStateSyncOnShutdown() {
+  if (_saveDiskTimer) {
+    clearTimeout(_saveDiskTimer);
+    _saveDiskTimer = null;
+  }
+  if (!_cachedState) return;
   try {
-    adminDb.collection('app_state').doc('master_state').set({
-      data: JSON.stringify(state),
-      updated_at: new Date().toISOString()
-    }).catch((fsErr: any) => {
-      // Non-blocking logging
-    });
-  } catch (fsErr: any) {}
-
-  if (process.env.DATABASE_URL) {
-    pool.query(`
-      INSERT INTO app_state (key, data, updated_at)
-      VALUES ('master_state', $1, NOW())
-      ON CONFLICT (key) DO UPDATE
-      SET data = EXCLUDED.data, updated_at = NOW();
-    `, [JSON.stringify(state)]).catch((err: any) => {
-      console.warn("Notice: could not persist state to PostgreSQL:", err.message);
-    });
+    const serialized = JSON.stringify(_cachedState);
+    fs.writeFileSync(STORE_FILE, serialized, 'utf8');
+    fs.writeFileSync('data_store.backup.json', serialized, 'utf8');
+    saveLocalEncryptedBackup(serialized);
+  } catch (e) {
+    console.error('Error flushing state on shutdown:', e);
   }
+}
+
+process.once('SIGTERM', () => {
+  flushStateSyncOnShutdown();
+  process.exit(0);
+});
+process.once('SIGINT', () => {
+  flushStateSyncOnShutdown();
+  process.exit(0);
+});
+
+export function saveState(state: any) {
+  // Evitar crecimiento ilimitado de logs informativos de sincronización (conserva últimos 200)
+  if (Array.isArray(state.syncLogs) && state.syncLogs.length > 200) {
+    state.syncLogs = state.syncLogs.slice(-200);
+  }
+
+  state.stateVersion = Date.now();
+  _cachedState = state;
+  _apiDataCache = null;
+
+  if (_saveDiskTimer) {
+    clearTimeout(_saveDiskTimer);
+  }
+  _saveDiskTimer = setTimeout(() => {
+    _saveDiskTimer = null;
+    flushStateToDiskAsync().catch(() => {});
+  }, 600);
 }
 
 async function startServer() {
   const app = express();
+  app.disable('x-powered-by');
+  app.use(compression({ threshold: 1024, level: 6 }));
   app.use(express.json({ limit: '50mb' }));
   await initPersistentDatabase();
   startOdooSync();
@@ -1082,15 +1171,21 @@ async function startServer() {
     const since = parseInt(req.query.since as string) || 0;
     const clientVersion = parseInt(req.query.version as string) || 0;
     const state = loadState();
-    const deltaVisits = (state.visits || []).filter((v: any) => v.updatedAt && v.updatedAt >= since);
-    const deltaLogs = (state.trackingLogs || []).filter((l: any) => {
-      if (!since) return true;
-      const t = new Date(l.timestamp).getTime();
-      return isNaN(t) || t >= since;
-    });
-    
+
+    // Ruta rápida O(1): si la versión del cliente coincide exactamente con el servidor,
+    // evitar escanear arreglos completos ni parsear timestamps de trackingLogs.
+    if (clientVersion && clientVersion === state.stateVersion) {
+      return res.json({
+        needsFullSync: false,
+        unchanged: true,
+        stateVersion: state.stateVersion,
+        visits: [],
+        trackingLogs: []
+      });
+    }
+
     const needsFullSync = !clientVersion || clientVersion !== state.stateVersion;
-    
+
     if (needsFullSync) {
       res.json({
         needsFullSync: true,
@@ -1107,6 +1202,12 @@ async function startServer() {
         trackingLogs: state.trackingLogs || []
       });
     } else {
+      const deltaVisits = (state.visits || []).filter((v: any) => v.updatedAt && v.updatedAt >= since);
+      const deltaLogs = (state.trackingLogs || []).filter((l: any) => {
+        if (!since) return true;
+        const t = new Date(l.timestamp).getTime();
+        return isNaN(t) || t >= since;
+      });
       res.json({
         needsFullSync: false,
         stateVersion: state.stateVersion,
@@ -1118,7 +1219,27 @@ async function startServer() {
 
   app.get('/api/data', (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    res.json(loadState());
+    const state = loadState();
+    const version = Number(state.stateVersion || 0);
+    if (!_apiDataCache || _apiDataCache.version !== version) {
+      const jsonStr = JSON.stringify(state);
+      let gzipBuf: Buffer | null = null;
+      try {
+        gzipBuf = zlib.gzipSync(Buffer.from(jsonStr, 'utf8'), { level: 6 });
+      } catch {
+        gzipBuf = null;
+      }
+      _apiDataCache = { version, jsonStr, gzipBuf };
+    }
+
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    const acceptEnc = String(req.headers['accept-encoding'] || '');
+    if (_apiDataCache.gzipBuf && acceptEnc.includes('gzip')) {
+      res.setHeader('Content-Encoding', 'gzip');
+      res.setHeader('Vary', 'Accept-Encoding');
+      return res.send(_apiDataCache.gzipBuf);
+    }
+    return res.send(_apiDataCache.jsonStr);
   });
 
   app.get('/api/tracking', async (req, res) => {
@@ -3680,7 +3801,22 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.join(process.cwd(), 'dist');
-    app.use(express.static(distPath));
+    app.use(
+      express.static(distPath, {
+        etag: true,
+        lastModified: true,
+        setHeaders: (res, filePath) => {
+          // Los chunks con hash generados por Vite (/assets/*) son inmutables y se cachean 1 año en el dispositivo
+          if (filePath.includes(`${path.sep}assets${path.sep}`) || filePath.includes('/assets/')) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          } else if (filePath.endsWith('.html')) {
+            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+          } else {
+            res.setHeader('Cache-Control', 'public, max-age=86400');
+          }
+        },
+      })
+    );
     app.get('*', (req, res) => {
       res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       res.setHeader('Pragma', 'no-cache');
