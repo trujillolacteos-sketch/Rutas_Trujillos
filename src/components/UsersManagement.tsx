@@ -28,6 +28,7 @@ export const AVAILABLE_MENUS = [
   // GRUPO 1: RUTAS Y DISTRIBUCIÓN
   { key: 'dashboard', label: 'Ventas', group: 'Rutas', color: 'text-blue-700 bg-blue-50 border-blue-200' },
   { key: 'planner', label: 'Planificador', group: 'Rutas', color: 'text-blue-700 bg-blue-50 border-blue-200' },
+  { key: 'atencion_clientes', label: 'Atención a Clientes', group: 'Rutas', color: 'text-blue-700 bg-blue-50 border-blue-200' },
   { key: 'clientes', label: 'Clientes', group: 'Rutas', color: 'text-blue-700 bg-blue-50 border-blue-200' },
   { key: 'reports', label: 'Histórico GPS', group: 'Rutas', color: 'text-blue-700 bg-blue-50 border-blue-200' },
   { key: 'alerts', label: 'Inteligencia', group: 'Rutas', color: 'text-blue-700 bg-blue-50 border-blue-200' },

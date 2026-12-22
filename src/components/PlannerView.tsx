@@ -917,10 +917,17 @@ export default function PlannerView({ state, role, user, setState }: { state: Ap
           {activeVisit && (
             <div className="absolute bottom-4 sm:bottom-6 left-1/2 -translate-x-1/2 z-[1000] w-full max-w-lg px-3 sm:px-4">
               <div className="bg-white rounded-3xl shadow-2xl p-4 sm:p-5 flex flex-col gap-3 border border-slate-100">
-                <div className="flex items-center justify-between">
-                  <span className="text-[10px] font-bold uppercase tracking-widest text-blue-600 bg-blue-50 px-2 py-0.5 rounded-md">
-                    Parada Actual
-                  </span>
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="text-[10px] font-bold uppercase tracking-widest text-blue-600 bg-blue-50 px-2 py-0.5 rounded-md">
+                      Parada Actual
+                    </span>
+                    {activeVisit.isExtra && (
+                      <span className="text-[10px] font-black uppercase tracking-wider text-white bg-indigo-600 px-2 py-0.5 rounded-md">
+                        EXTRA{activeVisit.isOnDemandClient ? ' · SOBRE PEDIDO' : ''}
+                      </span>
+                    )}
+                  </div>
                   {distanceToNext !== null && (
                     <span className="text-xs font-bold text-slate-700 bg-slate-100 px-2 py-0.5 rounded-md">
                       A {Math.round(distanceToNext)}m
@@ -934,6 +941,11 @@ export default function PlannerView({ state, role, user, setState }: { state: Ap
                   <p className="text-xs text-slate-500 truncate">
                     {getClientData(activeVisit.clientId)?.street || 'Sin dirección'}, {getClientData(activeVisit.clientId)?.city || ''}
                   </p>
+                  {activeVisit.isExtra && activeVisit.extraNotes && (
+                    <p className="text-xs font-semibold text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1 mt-1.5 line-clamp-2">
+                      Pedido: {activeVisit.extraNotes}
+                    </p>
+                  )}
                 </div>
                 <div className="grid grid-cols-2 gap-3">
                   <button
@@ -1091,8 +1103,13 @@ export default function PlannerView({ state, role, user, setState }: { state: Ap
               ) : (
                 <div className="bg-white p-3 lg:p-5 rounded-2xl shadow-xl flex flex-col lg:flex-row gap-3 lg:gap-6 items-start lg:items-center justify-between border border-slate-100">
                   <div className="flex-1 w-full">
-                    <div className="flex items-center gap-2 mb-1">
+                    <div className="flex items-center gap-2 mb-1 flex-wrap">
                       <span className="text-[10px] font-bold uppercase tracking-widest text-blue-600 block bg-blue-50 px-2 py-0.5 rounded-md">Parada Actual</span>
+                      {activeVisit.isExtra && (
+                        <span className="text-[10px] font-black uppercase tracking-wider text-white bg-indigo-600 px-2 py-0.5 rounded-md">
+                          EXTRA{activeVisit.isOnDemandClient ? ' · SOBRE PEDIDO' : ''}
+                        </span>
+                      )}
                     </div>
                     <h3 className="font-bold text-slate-900 text-base lg:text-xl leading-tight mb-1 truncate" title={activeVisit.clientName}>{activeVisit.clientName}</h3>
                     <div className="flex items-center gap-3 text-[11px] lg:text-xs font-medium text-slate-500 line-clamp-1">
@@ -1101,6 +1118,11 @@ export default function PlannerView({ state, role, user, setState }: { state: Ap
                         <span className="truncate">{getClientData(activeVisit.clientId)?.street || 'Sin dirección'}, {getClientData(activeVisit.clientId)?.city || ''}</span>
                       </span>
                     </div>
+                    {activeVisit.isExtra && activeVisit.extraNotes && (
+                      <p className="mt-1.5 text-xs font-semibold text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1 line-clamp-2">
+                        Pedido ({activeVisit.orderMethod || 'extra'}): {activeVisit.extraNotes}
+                      </p>
+                    )}
                   </div>
                   <div className="flex flex-wrap gap-2 w-full lg:w-auto items-center justify-between lg:justify-end">
                     <div className="flex-1 sm:flex-none flex flex-row lg:flex-col justify-between lg:justify-center items-center lg:items-end text-sm w-full lg:w-auto mb-1 lg:mb-0 min-h-[40px]">
@@ -1209,12 +1231,27 @@ export default function PlannerView({ state, role, user, setState }: { state: Ap
                           <span className={`text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded-md ${isPending ? (isActive ? (isAtRisk ? 'bg-rose-200 text-rose-800' : 'bg-blue-100 text-blue-700') : (isAtRisk ? 'bg-rose-100 text-rose-700' : 'bg-slate-100 text-slate-500')) : 'bg-emerald-100 text-emerald-700'}`}>
                             {v.status}
                           </span>
+                          {v.isExtra && (
+                            <span className="text-[9px] font-black uppercase tracking-wider px-1.5 py-0.5 rounded-md bg-indigo-600 text-white">
+                              EXTRA{v.isOnDemandClient ? ' · SOBRE PEDIDO' : ''}
+                            </span>
+                          )}
+                          {v.isExtra && v.orderMethod && (
+                            <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded-md bg-amber-100 text-amber-800 border border-amber-200">
+                              {v.orderMethod}
+                            </span>
+                          )}
                           {isAtRisk && isPending && v.eta && (
                             <span className="text-[10px] font-bold text-rose-600 flex items-center gap-1">
                               <AlertTriangle className="w-3 h-3" /> ETA: {v.eta.toLocaleTimeString(undefined, {hour: '2-digit', minute:'2-digit'})}
                             </span>
                           )}
                         </div>
+                        {v.isExtra && v.extraNotes && (
+                          <p className="text-[11px] font-semibold text-amber-900 bg-amber-50 border border-amber-200/80 rounded-lg px-2 py-1 mt-1.5 leading-snug">
+                            Pedido: {v.extraNotes}
+                          </p>
+                        )}
                       </div>
                     </div>
                     

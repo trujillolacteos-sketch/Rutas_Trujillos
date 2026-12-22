@@ -31,6 +31,9 @@ export interface ClientData {
   assignedDays?: string[];
   permanentDays?: string[];
   clientType?: 'company' | 'person';
+  onDemand?: boolean;
+  onDemandUpdatedBy?: string;
+  onDemandUpdatedAt?: string;
 }
 
 export interface PlannedVisit {
@@ -44,6 +47,16 @@ export interface PlannedVisit {
   day: string;
   status: string; // PENDIENTE, VISITADO, SURTIDO, NO_ESTABA, CERRADO
   updatedAt?: number;
+  isExtra?: boolean;
+  extraSource?: string;
+  orderMethod?: 'whatsapp' | 'telefono' | 'odoo' | 'presencial' | 'rutero' | 'otro' | string;
+  extraNotes?: string;
+  isOnDemandClient?: boolean;
+  addedBy?: string;
+  addedByRole?: string;
+  addedAt?: string;
+  proximityMeters?: number | null;
+  nearestStopName?: string | null;
 }
 
 export interface TrackingLog {
@@ -72,7 +85,7 @@ export interface AppState {
   trackingLogs?: TrackingLog[]; // Added tracking logs
   lastSync: string | null;
   users?: any[];
-  clientOverrides?: Record<number, { visitFrequency?: number, isActive?: boolean, assignedRouteId?: number, permanentRouteId?: number, assignedDay?: string, permanentDay?: string, assignedDays?: string[], permanentDays?: string[], clientType?: string }>;
+  clientOverrides?: Record<number, { visitFrequency?: number, isActive?: boolean, assignedRouteId?: number, permanentRouteId?: number, assignedDay?: string, permanentDay?: string, assignedDays?: string[], permanentDays?: string[], clientType?: string, onDemand?: boolean, onDemandUpdatedBy?: string, onDemandUpdatedAt?: string }>;
   zoneOverrides?: Record<string, { assignedRouteId?: number, assignedDay?: string, assignedDays?: string[], visitFrequency?: number, routePerDay?: Record<string, number> }>;
   disabledZones?: string[];
   settings?: {

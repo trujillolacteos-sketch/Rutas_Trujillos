@@ -184,6 +184,12 @@ import {
   downloadFormatoFile,
   invalidateFormatosCache
 } from './server/formatosDriveService.ts';
+import {
+  suggestRoutesForClient,
+  insertVisitOptimallyInState,
+  refreshRouteGeometryBestEffort,
+  VALID_DAYS
+} from './server/customerServiceService.ts';
 
 const PAYROLLS_FILE = 'payrolls_store.json';
 
@@ -831,8 +837,10 @@ function checkWeeklyReset(state: any) {
   const currentWeekStartStr = getMexicoCurrentWeekStartStr();
 
   if (state.lastWeekReset !== currentWeekStartStr) {
-    console.log(`[Reinicio Semanal] Semana anterior: ${state.lastWeekReset}, Nueva semana (MX): ${currentWeekStartStr}. Reiniciando visitas a PENDIENTE.`);
+    console.log(`[Reinicio Semanal] Semana anterior: ${state.lastWeekReset}, Nueva semana (MX): ${currentWeekStartStr}. Limpiando visitas extras y reiniciando visitas regulares a PENDIENTE.`);
     if (state.visits && state.visits.length > 0) {
+      // Las visitas extras / sobre pedido son puntuales de la semana; no se arrastran a la semana siguiente
+      state.visits = state.visits.filter((v: any) => !v.isExtra);
       state.visits.forEach((v: any) => {
         v.status = 'PENDIENTE';
         v.updatedAt = Date.now();
@@ -1197,6 +1205,7 @@ async function startServer() {
       res.json({
         needsFullSync: true,
         stateVersion: state.stateVersion,
+        clients: state.clients || [],
         users: state.users || [],
         settings: state.settings || {},
         routes: state.routes || [],
@@ -1634,32 +1643,477 @@ async function startServer() {
     }
   });
 
-  app.post('/api/settings/client-overrides/:id', (req, res) => {
+  const resolveRouteActor = async (req: express.Request): Promise<{ username: string; role: string }> => {
+    const headerUser = String(req.headers['x-username'] || '').trim();
+    const headerRole = String(req.headers['x-user-role'] || '').trim().toLowerCase();
+    const authReq = req as AuthRequest;
+
+    if (authReq.user?.uid && authReq.user.uid !== 'local-admin') {
+      const fbRole = await getUserRole(authReq.user.uid);
+      if (fbRole && fbRole !== 'user') {
+        return { username: headerUser || authReq.user.email || authReq.user.uid, role: fbRole };
+      }
+    }
+    if (headerUser) {
+      const state = loadState();
+      const matched = (state.users || []).find(
+        (u: any) => String(u.username || '').trim().toLowerCase() === headerUser.toLowerCase()
+      );
+      if (matched?.role) {
+        return { username: matched.username || headerUser, role: String(matched.role).trim().toLowerCase() };
+      }
+    }
+    return { username: headerUser || 'Sistema', role: headerRole || 'user' };
+  };
+
+  const canManageOnDemandClients = (role: string) =>
+    ['admin', 'gerencia', 'supervisor', 'supervisor_rutas'].includes(role);
+
+  const canAccessCustomerService = (role: string) =>
+    ['admin', 'gerencia', 'supervisor', 'supervisor_rutas', 'operator'].includes(role);
+
+  app.post('/api/settings/client-overrides/:id', async (req, res) => {
     const { id } = req.params;
-    const updates = req.body;
+    const clientId = parseInt(id, 10);
+    const updates = req.body || {};
     const state = loadState();
     if (!state.clientOverrides) state.clientOverrides = {};
-    
-    state.clientOverrides[id] = { 
-        ...(state.clientOverrides[id] || {}), 
-        ...updates 
-    };
-    
-    // Also update the client in state.clients directly for immediate UI reflection
-    const client = state.clients.find(c => c.id === parseInt(id));
-    if (client) {
-       if (updates.isActive !== undefined) client.isActive = updates.isActive;
-       if (updates.assignedRouteId !== undefined) client.assignedRouteId = updates.assignedRouteId;
-       if (updates.permanentRouteId !== undefined) client.permanentRouteId = updates.permanentRouteId;
-       if (updates.assignedDay !== undefined) client.assignedDay = updates.assignedDay;
-       if (updates.permanentDay !== undefined) client.permanentDay = updates.permanentDay;
-       if (updates.assignedDays !== undefined) client.assignedDays = updates.assignedDays;
-       if (updates.permanentDays !== undefined) client.permanentDays = updates.permanentDays;
-       if (updates.visitFrequency !== undefined) client.visitFrequency = updates.visitFrequency;
+
+    const actor = await resolveRouteActor(req);
+    const currentOnDemand = Boolean(state.clientOverrides[clientId]?.onDemand);
+    const requestedOnDemand = updates.onDemand !== undefined ? Boolean(updates.onDemand) : undefined;
+
+    if (requestedOnDemand !== undefined && requestedOnDemand !== currentOnDemand) {
+      if (!canManageOnDemandClients(actor.role)) {
+        return res.status(403).json({
+          error: 'Solo Supervisor, Gerencia o Administración pueden activar o desactivar la modalidad "Sobre Pedido".'
+        });
+      }
+      updates.onDemand = requestedOnDemand;
+      updates.onDemandUpdatedBy = actor.username;
+      updates.onDemandUpdatedAt = new Date().toISOString();
     }
-    
+
+    if (updates.onDemand === true) {
+      updates.assignedRouteId = null;
+      updates.permanentRouteId = null;
+      updates.assignedDay = null;
+      updates.permanentDay = null;
+      updates.assignedDays = null;
+      updates.permanentDays = null;
+    }
+
+    state.clientOverrides[clientId] = {
+      ...(state.clientOverrides[clientId] || {}),
+      ...updates
+    };
+
+    let removedRegularVisitsCount = 0;
+    if (updates.onDemand === true && Array.isArray(state.visits)) {
+      const before = state.visits.length;
+      state.visits = state.visits.filter(
+        (v: any) => !(v.clientId === clientId && !v.isExtra && v.status === 'PENDIENTE')
+      );
+      removedRegularVisitsCount = before - state.visits.length;
+    }
+
+    // Also update the client in state.clients directly for immediate UI reflection
+    const client = state.clients.find(c => c.id === clientId);
+    if (client) {
+      if (updates.isActive !== undefined) client.isActive = updates.isActive;
+      if (updates.assignedRouteId !== undefined) client.assignedRouteId = updates.assignedRouteId;
+      if (updates.permanentRouteId !== undefined) client.permanentRouteId = updates.permanentRouteId;
+      if (updates.assignedDay !== undefined) client.assignedDay = updates.assignedDay;
+      if (updates.permanentDay !== undefined) client.permanentDay = updates.permanentDay;
+      if (updates.assignedDays !== undefined) client.assignedDays = updates.assignedDays;
+      if (updates.permanentDays !== undefined) client.permanentDays = updates.permanentDays;
+      if (updates.visitFrequency !== undefined) client.visitFrequency = updates.visitFrequency;
+      if (updates.onDemand !== undefined) {
+        client.onDemand = Boolean(updates.onDemand);
+        client.onDemandUpdatedBy = updates.onDemandUpdatedBy;
+        client.onDemandUpdatedAt = updates.onDemandUpdatedAt;
+      }
+    }
+
     saveState(state);
-    res.json({ success: true, clientOverrides: state.clientOverrides[id], client });
+    res.json({
+      success: true,
+      clientOverrides: state.clientOverrides[clientId],
+      client,
+      visits: state.visits,
+      removedRegularVisitsCount,
+      stateVersion: state.stateVersion
+    });
+  });
+
+  // ==========================================
+  // ATENCIÓN A CLIENTES: VISITAS EXTRAS POR PROXIMIDAD Y CLIENTES "SOBRE PEDIDO"
+  // ==========================================
+  app.get('/api/customer-service/suggest-route', async (req, res) => {
+    try {
+      const actor = await resolveRouteActor(req);
+      if (!canAccessCustomerService(actor.role)) {
+        // Verificar si tiene menú temporal atencion_clientes
+        const stateCheck = loadState();
+        const userRow = (stateCheck.users || []).find(
+          (u: any) => String(u.username || '').trim().toLowerCase() === actor.username.toLowerCase()
+        );
+        const hasExtra = Array.isArray(userRow?.extraMenus) && userRow.extraMenus.includes('atencion_clientes');
+        if (!hasExtra) {
+          return res.status(403).json({ error: 'Acceso restringido al módulo de Atención a Clientes.' });
+        }
+      }
+
+      const clientId = parseInt(String(req.query.clientId || ''), 10);
+      const day = String(req.query.day || '').trim();
+      if (!clientId || !VALID_DAYS.includes(day as any)) {
+        return res.status(400).json({ error: 'Parámetros inválidos (clientId y day requeridos).' });
+      }
+
+      const state = loadState();
+      const result = suggestRoutesForClient(state, clientId, day);
+      if (!result.client) {
+        return res.status(404).json({ error: 'Cliente no encontrado.' });
+      }
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ success: true, ...result });
+    } catch (err: any) {
+      res.status(500).json({ error: err.message || 'Error calculando ruta sugerida' });
+    }
+  });
+
+  app.post('/api/customer-service/extra-visits', async (req, res) => {
+    try {
+      const actor = await resolveRouteActor(req);
+      const state = loadState();
+      const userRow = (state.users || []).find(
+        (u: any) => String(u.username || '').trim().toLowerCase() === actor.username.toLowerCase()
+      );
+      const hasExtraMenu = Array.isArray(userRow?.extraMenus) && userRow.extraMenus.includes('atencion_clientes');
+
+      if (!canAccessCustomerService(actor.role) && !hasExtraMenu) {
+        return res.status(403).json({ error: 'Sin permisos para agregar visitas extras.' });
+      }
+
+      const clientId = parseInt(String(req.body?.clientId || ''), 10);
+      const requestedRouteId = req.body?.routeId ? parseInt(String(req.body.routeId), 10) : null;
+      const day = String(req.body?.day || '').trim();
+      const orderMethod = String(req.body?.orderMethod || 'whatsapp').trim().toLowerCase();
+      const extraNotes = String(req.body?.extraNotes || '').trim().slice(0, 400);
+      const replaceOtherRoutePending = req.body?.replaceOtherRoutePending === true;
+
+      if (!clientId || !VALID_DAYS.includes(day as any)) {
+        return res.status(400).json({ error: 'Cliente y día de entrega (Lunes a Sábado) son obligatorios.' });
+      }
+
+      const client = (state.clients || []).find((c) => c.id === clientId);
+      if (!client) {
+        return res.status(404).json({ error: 'Cliente no encontrado.' });
+      }
+
+      const suggestionData = suggestRoutesForClient(state, clientId, day);
+      const activeRoutes = (state.routes || []).filter(
+        (r) => r.isAuthorized !== false && r.isDelivery !== false
+      );
+      if (activeRoutes.length === 0) {
+        return res.status(400).json({ error: 'No hay rutas de reparto activas para asignar.' });
+      }
+
+      const chosenSuggestion = requestedRouteId
+        ? suggestionData.suggestions.find((s) => s.routeId === requestedRouteId)
+        : suggestionData.suggestions[0];
+
+      const targetRoute = activeRoutes.find(
+        (r) => r.id === (requestedRouteId || chosenSuggestion?.routeId)
+      );
+      if (!targetRoute) {
+        return res.status(400).json({ error: 'La ruta seleccionada no está activa para reparto.' });
+      }
+
+      if (!Array.isArray(state.visits)) state.visits = [];
+
+      // Si el cliente ya tiene visita PENDIENTE en la misma ruta y día, actualizarla como visita extra sin duplicar
+      const existingSameRoute = state.visits.find(
+        (v: any) => v.clientId === clientId && v.day === day && v.routeId === targetRoute.id && v.status === 'PENDIENTE'
+      );
+
+      const isOnDemandClient = Boolean(state.clientOverrides?.[clientId]?.onDemand ?? client.onDemand);
+      const nowMs = Date.now();
+      const nowIso = new Date().toISOString();
+
+      if (existingSameRoute) {
+        existingSameRoute.isExtra = true;
+        existingSameRoute.extraSource = 'atencion_clientes';
+        existingSameRoute.orderMethod = orderMethod;
+        existingSameRoute.extraNotes = extraNotes || existingSameRoute.extraNotes;
+        existingSameRoute.isOnDemandClient = isOnDemandClient;
+        existingSameRoute.addedBy = actor.username;
+        existingSameRoute.addedByRole = actor.role;
+        existingSameRoute.addedAt = nowIso;
+        existingSameRoute.proximityMeters = chosenSuggestion?.distanceMeters ?? null;
+        existingSameRoute.nearestStopName =
+          chosenSuggestion?.nearestPendingStopName || chosenSuggestion?.nearestAnyStopName || null;
+        existingSameRoute.updatedAt = nowMs;
+
+        saveState(state);
+        return res.json({
+          success: true,
+          updatedExisting: true,
+          visit: existingSameRoute,
+          visits: state.visits,
+          stateVersion: state.stateVersion,
+          message: `${client.name} ya estaba pendiente en ${targetRoute.name} (${day}); se actualizó con los datos del pedido.`
+        });
+      }
+
+      // Si se solicitó mover una visita pendiente de otra ruta ese mismo día
+      if (replaceOtherRoutePending) {
+        state.visits = state.visits.filter(
+          (v: any) => !(v.clientId === clientId && v.day === day && v.status === 'PENDIENTE')
+        );
+      }
+
+      const newVisit: any = {
+        id: `v-extra-${clientId}-${day}-${nowMs}-${Math.random().toString(36).slice(2, 6)}`,
+        clientId: client.id,
+        clientName: client.name,
+        lat: Number(client.lat || 0),
+        lng: Number(client.lng || 0),
+        routeId: targetRoute.id,
+        routeName: targetRoute.name,
+        day,
+        status: 'PENDIENTE',
+        updatedAt: nowMs,
+        isExtra: true,
+        extraSource: 'atencion_clientes',
+        orderMethod,
+        extraNotes,
+        isOnDemandClient,
+        addedBy: actor.username,
+        addedByRole: actor.role,
+        addedAt: nowIso,
+        proximityMeters: chosenSuggestion?.distanceMeters ?? null,
+        nearestStopName:
+          chosenSuggestion?.nearestPendingStopName || chosenSuggestion?.nearestAnyStopName || null
+      };
+
+      const insertInfo = insertVisitOptimallyInState(state, newVisit);
+      saveState(state);
+
+      // Refrescar polilínea OSRM en segundo plano sin bloquear respuesta
+      refreshRouteGeometryBestEffort(state, targetRoute.id, day)
+        .then((updated) => {
+          if (updated) saveState(state);
+        })
+        .catch(() => {});
+
+      res.json({
+        success: true,
+        visit: newVisit,
+        insertedPosition: insertInfo.pendingPosition,
+        totalPending: insertInfo.totalPending,
+        visits: state.visits,
+        stateVersion: state.stateVersion,
+        message: `Visita extra agregada a ${targetRoute.name} (${day}) en la parada #${insertInfo.pendingPosition}.`
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: err.message || 'Error al agregar visita extra' });
+    }
+  });
+
+  app.patch('/api/customer-service/extra-visits/:visitId', async (req, res) => {
+    try {
+      const actor = await resolveRouteActor(req);
+      if (!canManageOnDemandClients(actor.role)) {
+        return res.status(403).json({
+          error: 'Solo Supervisor, Gerencia o Administración pueden reasignar visitas extras.'
+        });
+      }
+
+      const { visitId } = req.params;
+      const state = loadState();
+      const idx = (state.visits || []).findIndex((v: any) => v.id === visitId);
+      if (idx === -1) {
+        return res.status(404).json({ error: 'Visita extra no encontrada.' });
+      }
+      const existing = state.visits[idx];
+      if (!existing.isExtra) {
+        return res.status(400).json({ error: 'Esta visita no es una visita extra.' });
+      }
+      if (existing.status !== 'PENDIENTE') {
+        return res.status(400).json({ error: 'Solo se pueden modificar visitas extras en estado PENDIENTE.' });
+      }
+
+      const nextRouteId = req.body?.routeId ? parseInt(String(req.body.routeId), 10) : existing.routeId;
+      const nextDay = req.body?.day ? String(req.body.day).trim() : existing.day;
+      if (!VALID_DAYS.includes(nextDay as any)) {
+        return res.status(400).json({ error: 'Día inválido.' });
+      }
+
+      const targetRoute = (state.routes || []).find(
+        (r) => r.id === nextRouteId && r.isAuthorized !== false && r.isDelivery !== false
+      );
+      if (!targetRoute) {
+        return res.status(400).json({ error: 'La ruta destino no está activa.' });
+      }
+
+      const moved = nextRouteId !== existing.routeId || nextDay !== existing.day;
+      const updatedVisit: any = {
+        ...existing,
+        routeId: targetRoute.id,
+        routeName: targetRoute.name,
+        day: nextDay,
+        orderMethod: req.body?.orderMethod ? String(req.body.orderMethod).trim().toLowerCase() : existing.orderMethod,
+        extraNotes: req.body?.extraNotes !== undefined ? String(req.body.extraNotes).trim().slice(0, 400) : existing.extraNotes,
+        updatedAt: Date.now()
+      };
+
+      if (moved) {
+        const suggestionData = suggestRoutesForClient(state, existing.clientId, nextDay);
+        const matchSug = suggestionData.suggestions.find((s) => s.routeId === targetRoute.id);
+        updatedVisit.proximityMeters = matchSug?.distanceMeters ?? null;
+        updatedVisit.nearestStopName =
+          matchSug?.nearestPendingStopName || matchSug?.nearestAnyStopName || null;
+
+        state.visits.splice(idx, 1);
+        insertVisitOptimallyInState(state, updatedVisit);
+      } else {
+        state.visits[idx] = updatedVisit;
+      }
+
+      saveState(state);
+
+      if (moved) {
+        refreshRouteGeometryBestEffort(state, targetRoute.id, nextDay)
+          .then((ok) => { if (ok) saveState(state); })
+          .catch(() => {});
+      }
+
+      res.json({
+        success: true,
+        visit: updatedVisit,
+        visits: state.visits,
+        stateVersion: state.stateVersion
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: err.message || 'Error al actualizar visita extra' });
+    }
+  });
+
+  app.delete('/api/customer-service/extra-visits/:visitId', async (req, res) => {
+    try {
+      const actor = await resolveRouteActor(req);
+      const { visitId } = req.params;
+      const state = loadState();
+      const idx = (state.visits || []).findIndex((v: any) => v.id === visitId);
+      if (idx === -1) {
+        return res.status(404).json({ error: 'Visita extra no encontrada.' });
+      }
+      const visit = state.visits[idx];
+      if (!visit.isExtra) {
+        return res.status(400).json({ error: 'Solo se pueden eliminar visitas extras desde este módulo.' });
+      }
+      const isCreator =
+        visit.addedBy &&
+        String(visit.addedBy).trim().toLowerCase() === actor.username.trim().toLowerCase();
+      if (!canManageOnDemandClients(actor.role) && !isCreator) {
+        return res.status(403).json({ error: 'Sin permisos para cancelar esta visita extra.' });
+      }
+      if (visit.status !== 'PENDIENTE') {
+        return res.status(400).json({ error: 'No se puede cancelar una visita que ya fue atendida.' });
+      }
+
+      state.visits.splice(idx, 1);
+      saveState(state);
+
+      res.json({
+        success: true,
+        visits: state.visits,
+        stateVersion: state.stateVersion
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: err.message || 'Error al eliminar visita extra' });
+    }
+  });
+
+  app.post('/api/customer-service/on-demand/:clientId', async (req, res) => {
+    try {
+      const actor = await resolveRouteActor(req);
+      if (!canManageOnDemandClients(actor.role)) {
+        return res.status(403).json({
+          error: 'Solo Supervisor, Gerencia o Administración pueden asignar o quitar la modalidad "Sobre Pedido".'
+        });
+      }
+
+      const clientId = parseInt(req.params.clientId, 10);
+      const onDemand = Boolean(req.body?.onDemand);
+      const state = loadState();
+      const client = (state.clients || []).find((c) => c.id === clientId);
+      if (!client) {
+        return res.status(404).json({ error: 'Cliente no encontrado.' });
+      }
+
+      if (!state.clientOverrides) state.clientOverrides = {};
+      const nowIso = new Date().toISOString();
+
+      const ovUpdates: any = {
+        onDemand,
+        onDemandUpdatedBy: actor.username,
+        onDemandUpdatedAt: nowIso
+      };
+
+      if (onDemand) {
+        ovUpdates.assignedRouteId = null;
+        ovUpdates.permanentRouteId = null;
+        ovUpdates.assignedDay = null;
+        ovUpdates.permanentDay = null;
+        ovUpdates.assignedDays = null;
+        ovUpdates.permanentDays = null;
+      }
+
+      state.clientOverrides[clientId] = {
+        ...(state.clientOverrides[clientId] || {}),
+        ...ovUpdates
+      };
+
+      client.onDemand = onDemand;
+      client.onDemandUpdatedBy = actor.username;
+      client.onDemandUpdatedAt = nowIso;
+      if (onDemand) {
+        client.assignedRouteId = undefined;
+        client.permanentRouteId = undefined;
+        client.assignedDay = undefined;
+        client.permanentDay = undefined;
+        client.assignedDays = undefined;
+        client.permanentDays = undefined;
+      }
+
+      let removedRegularVisitsCount = 0;
+      if (onDemand && Array.isArray(state.visits)) {
+        const before = state.visits.length;
+        state.visits = state.visits.filter(
+          (v: any) => !(v.clientId === clientId && !v.isExtra && v.status === 'PENDIENTE')
+        );
+        removedRegularVisitsCount = before - state.visits.length;
+      }
+
+      saveState(state);
+
+      res.json({
+        success: true,
+        client,
+        clientOverrides: state.clientOverrides,
+        clients: state.clients,
+        visits: state.visits,
+        removedRegularVisitsCount,
+        stateVersion: state.stateVersion,
+        message: onDemand
+          ? `${client.name} ahora es "Sobre Pedido" (${removedRegularVisitsCount} visita(s) regular(es) removida(s) de ruta).`
+          : `${client.name} regresó a modalidad regular de ruta (se integrará en el siguiente cálculo o al asignarle ruta).`
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: err.message || 'Error actualizando modalidad Sobre Pedido' });
+    }
   });
 
   // Reset masivo de asignación de rutas y días de visita a Automático (Exclusivo Gerencia, Admin y Supervisores)

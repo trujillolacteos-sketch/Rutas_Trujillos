@@ -31,7 +31,8 @@ import {
   ShieldCheck,
   Info,
   RotateCcw,
-  Activity
+  Activity,
+  Package
 } from "lucide-react";
 import ClientAnalysis200dPanel from "./ClientAnalysis200dPanel";
 
@@ -60,7 +61,7 @@ export default function ClientsView({
     "all",
   );
   const [assignmentFilter, setAssignmentFilter] = useState<
-    "all" | "permanent" | "temporal" | "auto"
+    "all" | "permanent" | "temporal" | "auto" | "on_demand"
   >("all");
   const [dayFilter, setDayFilter] = useState<string>("all");
   const [sortBy, setSortBy] = useState<
@@ -71,7 +72,7 @@ export default function ClientsView({
   const [editFreq, setEditFreq] = useState<number | null>(null);
   const [editIsActive, setEditIsActive] = useState<boolean>(true);
   const [editAssignmentType, setEditAssignmentType] = useState<
-    "auto" | "temporal" | "permanent"
+    "auto" | "temporal" | "permanent" | "on_demand"
   >("auto");
   const [editAssignedRouteId, setEditAssignedRouteId] = useState<
     number | "none"
@@ -83,14 +84,16 @@ export default function ClientsView({
   const [editLng, setEditLng] = useState<string>("");
   const [savingCoords, setSavingCoords] = useState(false);
 
-  // Permisos para sincronización de Odoo y Google Sheets (Gerencia y Administrativo)
+  // Permisos para sincronización y modalidad manual "Sobre Pedido" (Supervisor, Gerencia y Administrativo)
   const isGerenciaOrAdmin =
     role === 'admin' ||
     role === 'gerencia' ||
     user?.role === 'admin' ||
     user?.role === 'gerencia' ||
     role === 'supervisor' ||
-    user?.role === 'supervisor';
+    user?.role === 'supervisor' ||
+    role === 'supervisor_rutas' ||
+    user?.role === 'supervisor_rutas';
 
   // Modal de sincronización de clientes Odoo ➔ Google Sheets
   const [showSyncClientsModal, setShowSyncClientsModal] = useState(false);
@@ -225,19 +228,24 @@ export default function ClientsView({
     if (statusFilter === "missing")
       list = list.filter((c) => c.lat === 0 || c.lng === 0);
 
-    if (assignmentFilter === "permanent") {
+    if (assignmentFilter === "on_demand") {
+      list = list.filter((c) => Boolean(state.clientOverrides?.[c.id]?.onDemand ?? c.onDemand));
+    } else if (assignmentFilter === "permanent") {
       list = list.filter((c) => {
+        if (Boolean(state.clientOverrides?.[c.id]?.onDemand ?? c.onDemand)) return false;
         const pId = state.clientOverrides?.[c.id]?.permanentRouteId ?? c.permanentRouteId;
         return pId !== undefined && pId !== null;
       });
     } else if (assignmentFilter === "temporal") {
       list = list.filter((c) => {
+        if (Boolean(state.clientOverrides?.[c.id]?.onDemand ?? c.onDemand)) return false;
         const pId = state.clientOverrides?.[c.id]?.permanentRouteId ?? c.permanentRouteId;
         const aId = state.clientOverrides?.[c.id]?.assignedRouteId ?? c.assignedRouteId;
         return (pId === undefined || pId === null) && aId !== undefined && aId !== null;
       });
     } else if (assignmentFilter === "auto") {
       list = list.filter((c) => {
+        if (Boolean(state.clientOverrides?.[c.id]?.onDemand ?? c.onDemand)) return false;
         const pId = state.clientOverrides?.[c.id]?.permanentRouteId ?? c.permanentRouteId;
         const aId = state.clientOverrides?.[c.id]?.assignedRouteId ?? c.assignedRouteId;
         return (pId === undefined || pId === null) && (aId === undefined || aId === null);
@@ -313,12 +321,16 @@ export default function ClientsView({
     setEditFreq(client.visitFrequency);
     setEditIsActive(client.isActive !== false);
 
+    const isOnDemand = Boolean(state.clientOverrides?.[client.id]?.onDemand ?? client.onDemand);
     const permRoute = state.clientOverrides?.[client.id]?.permanentRouteId ?? client.permanentRouteId;
     const tempRoute = state.clientOverrides?.[client.id]?.assignedRouteId ?? client.assignedRouteId;
     const permDay = state.clientOverrides?.[client.id]?.permanentDay ?? client.permanentDay;
     const tempDay = state.clientOverrides?.[client.id]?.assignedDay ?? client.assignedDay;
 
-    if (permRoute !== undefined && permRoute !== null) {
+    if (isOnDemand) {
+      setEditAssignmentType("on_demand");
+      setEditAssignedRouteId("none");
+    } else if (permRoute !== undefined && permRoute !== null) {
       setEditAssignmentType("permanent");
       setEditAssignedRouteId(permRoute);
     } else if (tempRoute !== undefined && tempRoute !== null) {
@@ -377,28 +389,42 @@ export default function ClientsView({
 
       const primaryDay = editAssignedDays.length > 0 ? editAssignedDays[0] : (editAssignedDay === "auto" ? null : editAssignedDay);
       const selectedDaysVal = editAssignedDays.length > 0 ? editAssignedDays : (primaryDay ? [primaryDay] : null);
+      const wasOnDemand = Boolean(state.clientOverrides?.[selectedClient.id]?.onDemand ?? selectedClient.onDemand);
 
-      if (editAssignmentType === "permanent") {
-        updates.permanentRouteId = editAssignedRouteId === "none" ? null : editAssignedRouteId;
-        updates.assignedRouteId = editAssignedRouteId === "none" ? null : editAssignedRouteId;
-        updates.permanentDay = primaryDay;
-        updates.assignedDay = primaryDay;
-        updates.permanentDays = selectedDaysVal;
-        updates.assignedDays = selectedDaysVal;
-      } else if (editAssignmentType === "temporal") {
-        updates.assignedRouteId = editAssignedRouteId === "none" ? null : editAssignedRouteId;
-        updates.permanentRouteId = null;
-        updates.assignedDay = primaryDay;
-        updates.assignedDays = selectedDaysVal;
-        updates.permanentDay = null;
-        updates.permanentDays = null;
-      } else {
+      if (editAssignmentType === "on_demand") {
+        updates.onDemand = true;
         updates.assignedRouteId = null;
         updates.permanentRouteId = null;
-        updates.assignedDay = primaryDay;
-        updates.assignedDays = selectedDaysVal;
+        updates.assignedDay = null;
         updates.permanentDay = null;
+        updates.assignedDays = null;
         updates.permanentDays = null;
+      } else {
+        if (wasOnDemand && isGerenciaOrAdmin) {
+          updates.onDemand = false;
+        }
+        if (editAssignmentType === "permanent") {
+          updates.permanentRouteId = editAssignedRouteId === "none" ? null : editAssignedRouteId;
+          updates.assignedRouteId = editAssignedRouteId === "none" ? null : editAssignedRouteId;
+          updates.permanentDay = primaryDay;
+          updates.assignedDay = primaryDay;
+          updates.permanentDays = selectedDaysVal;
+          updates.assignedDays = selectedDaysVal;
+        } else if (editAssignmentType === "temporal") {
+          updates.assignedRouteId = editAssignedRouteId === "none" ? null : editAssignedRouteId;
+          updates.permanentRouteId = null;
+          updates.assignedDay = primaryDay;
+          updates.assignedDays = selectedDaysVal;
+          updates.permanentDay = null;
+          updates.permanentDays = null;
+        } else {
+          updates.assignedRouteId = null;
+          updates.permanentRouteId = null;
+          updates.assignedDay = primaryDay;
+          updates.assignedDays = selectedDaysVal;
+          updates.permanentDay = null;
+          updates.permanentDays = null;
+        }
       }
 
       try {
@@ -406,12 +432,16 @@ export default function ClientsView({
           `/api/settings/client-overrides/${selectedClient.id}`,
           {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: {
+              "Content-Type": "application/json",
+              "X-Username": user?.username || "",
+              "X-User-Role": role || user?.role || "",
+            },
             body: JSON.stringify(updates),
           },
         );
-        if (res.ok) {
-          const data = await res.json();
+        const data = await res.json();
+        if (res.ok && data.success) {
           const overrides = { ...(state.clientOverrides || {}) };
           overrides[selectedClient.id] = data.clientOverrides;
 
@@ -423,8 +453,12 @@ export default function ClientsView({
             ...state,
             clientOverrides: overrides,
             clients: newClients,
+            visits: Array.isArray(data.visits) ? data.visits : state.visits,
+            stateVersion: data.stateVersion || state.stateVersion,
           });
           setSelectedClient(data.client);
+        } else {
+          alert(data?.error || "No se pudieron guardar los cambios.");
         }
       } catch (err) {
         console.error(err);
@@ -671,6 +705,7 @@ export default function ClientsView({
                 className="bg-white border border-slate-200 text-slate-700 text-sm rounded-xl px-4 py-2.5 outline-none focus:ring-2 focus:ring-blue-500 font-medium"
               >
                 <option value="all">Todas las asignaciones</option>
+                <option value="on_demand">📦 Solo Sobre Pedido</option>
                 <option value="permanent">🔒 Solo Fidelizados (Permanentes)</option>
                 <option value="temporal">⏱️ Solo Temporales</option>
                 <option value="auto">⚡ Solo Automáticos</option>
@@ -722,6 +757,7 @@ export default function ClientsView({
               <tbody className="divide-y divide-slate-100">
                 {filteredClients.map((client) => {
                   const hasLocation = client.lat !== 0 && client.lng !== 0;
+                  const isOnDemand = Boolean(state.clientOverrides?.[client.id]?.onDemand ?? client.onDemand);
                   const permRouteId = state.clientOverrides?.[client.id]?.permanentRouteId ?? client.permanentRouteId;
                   const tempRouteId = state.clientOverrides?.[client.id]?.assignedRouteId ?? client.assignedRouteId;
                   const permDay = state.clientOverrides?.[client.id]?.permanentDay ?? client.permanentDay;
@@ -781,26 +817,37 @@ export default function ClientsView({
                       </td>
                       <td className="px-6 py-4">
                         <div className="flex flex-col gap-1">
-                          {permRoute ? (
-                            <span className="inline-flex items-center gap-1 text-xs font-bold text-purple-700 bg-purple-50 px-2.5 py-1 rounded-full border border-purple-200 w-fit" title="Fidelizado permanentemente a esta ruta">
-                              <Lock className="w-3 h-3 text-purple-600" /> {permRoute.name}
-                            </span>
-                          ) : tempRoute ? (
-                            <span className="inline-flex items-center gap-1 text-xs font-bold text-sky-700 bg-sky-50 px-2.5 py-1 rounded-full border border-sky-200 w-fit" title="Asignación temporal para esta semana">
-                              <Clock className="w-3 h-3 text-sky-600" /> Temp: {tempRoute.name}
-                            </span>
+                          {isOnDemand ? (
+                            <>
+                              <span className="inline-flex items-center gap-1 text-xs font-bold text-amber-800 bg-amber-50 px-2.5 py-1 rounded-full border border-amber-300 w-fit" title="Cliente sobre pedido: fuera de rutas regulares hasta que solicite pedido">
+                                <Package className="w-3 h-3 text-amber-600" /> Sobre Pedido
+                              </span>
+                              <span className="text-[10px] text-amber-700/80 font-medium">Fuera de ruta regular</span>
+                            </>
                           ) : (
-                            <span className="inline-flex items-center gap-1 text-xs text-slate-500 bg-slate-100 px-2 py-0.5 rounded-full font-medium w-fit" title="Balanceo dinámico automático">
-                              <Zap className="w-3 h-3 text-slate-400" /> Auto
-                            </span>
-                          )}
+                            <>
+                              {permRoute ? (
+                                <span className="inline-flex items-center gap-1 text-xs font-bold text-purple-700 bg-purple-50 px-2.5 py-1 rounded-full border border-purple-200 w-fit" title="Fidelizado permanentemente a esta ruta">
+                                  <Lock className="w-3 h-3 text-purple-600" /> {permRoute.name}
+                                </span>
+                              ) : tempRoute ? (
+                                <span className="inline-flex items-center gap-1 text-xs font-bold text-sky-700 bg-sky-50 px-2.5 py-1 rounded-full border border-sky-200 w-fit" title="Asignación temporal para esta semana">
+                                  <Clock className="w-3 h-3 text-sky-600" /> Temp: {tempRoute.name}
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 text-xs text-slate-500 bg-slate-100 px-2 py-0.5 rounded-full font-medium w-fit" title="Balanceo dinámico automático">
+                                  <Zap className="w-3 h-3 text-slate-400" /> Auto
+                                </span>
+                              )}
 
-                          {clientDays.length > 0 ? (
-                            <span className="inline-flex items-center gap-1 text-[11px] font-bold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded-md border border-indigo-100 w-fit" title={`Días programados: ${clientDays.join(', ')}`}>
-                              <Calendar className="w-3 h-3 text-indigo-500" /> {clientDays.join(', ')}
-                            </span>
-                          ) : (
-                            <span className="text-[10px] text-slate-400">Día: Automático</span>
+                              {clientDays.length > 0 ? (
+                                <span className="inline-flex items-center gap-1 text-[11px] font-bold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded-md border border-indigo-100 w-fit" title={`Días programados: ${clientDays.join(', ')}`}>
+                                  <Calendar className="w-3 h-3 text-indigo-500" /> {clientDays.join(', ')}
+                                </span>
+                              ) : (
+                                <span className="text-[10px] text-slate-400">Día: Automático</span>
+                              )}
+                            </>
                           )}
                         </div>
                       </td>
@@ -1059,7 +1106,7 @@ export default function ClientsView({
                   Modalidad de Asignación a Ruta
                 </label>
                 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   {/* Automático */}
                   <button
                     type="button"
@@ -1122,9 +1169,53 @@ export default function ClientsView({
                       <p className="text-[11px] text-purple-700/80 mt-0.5">Fijo 100% permanente a esta ruta.</p>
                     </div>
                   </button>
+
+                  {/* Sobre Pedido (Solo manual por Supervisor, Gerencia o Admin) */}
+                  <button
+                    type="button"
+                    disabled={!isGerenciaOrAdmin}
+                    onClick={() => {
+                      if (!isGerenciaOrAdmin) return;
+                      setEditAssignmentType("on_demand");
+                      setEditAssignedRouteId("none");
+                      setEditAssignedDays([]);
+                    }}
+                    title={isGerenciaOrAdmin ? "Asignación manual: sale de rutas regulares y solo se visita cuando haga pedido" : "Exclusivo Supervisor, Gerencia o Administración"}
+                    className={`p-3 rounded-2xl border text-left flex flex-col justify-between transition-all ${
+                      !isGerenciaOrAdmin
+                        ? "border-slate-200 bg-slate-50 opacity-55 cursor-not-allowed"
+                        : editAssignmentType === "on_demand"
+                        ? "border-amber-500 bg-amber-50 ring-2 ring-amber-500/25"
+                        : "border-slate-200 bg-white hover:bg-amber-50/40"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between mb-1.5">
+                      <Package className={`w-4 h-4 ${editAssignmentType === "on_demand" ? "text-amber-600" : "text-slate-400"}`} />
+                      <div className="flex items-center gap-1">
+                        <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-amber-100 text-amber-800">Manual</span>
+                        {editAssignmentType === "on_demand" && <div className="w-2 h-2 rounded-full bg-amber-600"></div>}
+                      </div>
+                    </div>
+                    <div>
+                      <p className="text-xs font-bold text-amber-900">📦 Sobre Pedido</p>
+                      <p className="text-[11px] text-amber-800/80 mt-0.5">Sale de la ruta; solo se surte si hace pedido.</p>
+                    </div>
+                  </button>
                 </div>
 
-                {editAssignmentType !== "auto" && (
+                {editAssignmentType === "on_demand" && (
+                  <div className="mt-3 p-3.5 bg-amber-50 rounded-2xl border border-amber-200 text-xs text-amber-900 space-y-1">
+                    <p className="font-bold flex items-center gap-1.5">
+                      <Package className="w-4 h-4 text-amber-600 shrink-0" />
+                      Modalidad "Sobre Pedido" (Asignación manual)
+                    </p>
+                    <p className="text-amber-800/90 leading-relaxed">
+                      Al guardar, este cliente <b>sale de todas las rutas regulares</b> (se eliminan sus visitas pendientes actuales y el recálculo semanal no volverá a programarlo). Cuando realice un pedido por WhatsApp, teléfono, Odoo o presencial, podrás agregarlo como visita extra en <b>Atención a Clientes</b> a la ruta que pase más cerca.
+                    </p>
+                  </div>
+                )}
+
+                {editAssignmentType !== "auto" && editAssignmentType !== "on_demand" && (
                   <div className="mt-3 p-3 bg-slate-50 rounded-2xl border border-slate-200">
                     <label className="block text-xs font-bold text-slate-700 mb-1.5">
                       {editAssignmentType === "permanent" ? "🔒 Seleccionar Ruta Fidelizada Permanente" : "⏱️ Seleccionar Ruta Temporal (Esta semana)"}
@@ -1153,7 +1244,8 @@ export default function ClientsView({
                 )}
               </div>
 
-              {/* Selección de Días Específicos de Visita según Frecuencia */}
+              {/* Selección de Días Específicos de Visita según Frecuencia (oculto si es Sobre Pedido) */}
+              {editAssignmentType !== "on_demand" && (
               <div>
                 <div className="flex items-center justify-between mb-2">
                   <label className="text-sm font-bold text-slate-700 flex items-center gap-1.5">
@@ -1216,6 +1308,7 @@ export default function ClientsView({
                   </div>
                 )}
               </div>
+              )}
 
               <div>
                 <label className="flex items-center gap-3 cursor-pointer">

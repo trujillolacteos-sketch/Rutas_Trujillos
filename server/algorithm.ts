@@ -333,16 +333,20 @@ export async function generateMasterPlan(
     const finalRouteId = permanentRouteId !== void 0 ? permanentRouteId : (cOverride.assignedRouteId !== void 0 ? cOverride.assignedRouteId : zOverride.assignedRouteId);
     const primaryAssignedDay = (explicitDays && explicitDays.length > 0) ? explicitDays[0] : (cOverride.assignedDay !== void 0 ? cOverride.assignedDay : zOverride.assignedDay);
     const finalDay = permanentDay !== void 0 ? permanentDay : primaryAssignedDay;
+    const isOnDemand = Boolean(cOverride.onDemand);
 
     return {
       id: c.id,
       isActive,
-      assignedRouteId: finalRouteId,
-      permanentRouteId: permanentRouteId,
-      assignedDay: finalDay,
-      permanentDay: permanentDay,
-      assignedDays: explicitDays || (finalDay ? [finalDay] : undefined),
-      permanentDays: permanentDays,
+      onDemand: isOnDemand,
+      onDemandUpdatedBy: cOverride.onDemandUpdatedBy,
+      onDemandUpdatedAt: cOverride.onDemandUpdatedAt,
+      assignedRouteId: isOnDemand ? undefined : finalRouteId,
+      permanentRouteId: isOnDemand ? undefined : permanentRouteId,
+      assignedDay: isOnDemand ? undefined : finalDay,
+      permanentDay: isOnDemand ? undefined : permanentDay,
+      assignedDays: isOnDemand ? undefined : (explicitDays || (finalDay ? [finalDay] : undefined)),
+      permanentDays: isOnDemand ? undefined : permanentDays,
       tags: c.tags || [],
       name: c.name,
       lat,
@@ -358,8 +362,13 @@ export async function generateMasterPlan(
     };
   });
 
-  const validClients = allClients.filter((c) => c.lat !== 0 && c.lng !== 0 && c.isActive !== false);
-  const invalidClients = allClients.filter((c) => (c.lat === 0 || c.lng === 0) && c.isActive !== false);
+  const onDemandClients = allClients.filter((c) => c.onDemand === true);
+  if (onDemandClients.length > 0) {
+    addLog("info", `Se excluyeron ${onDemandClients.length} cliente(s) en modalidad "Sobre Pedido" de las rutas regulares (solo se visitan cuando generan pedido).`);
+  }
+
+  const validClients = allClients.filter((c) => c.lat !== 0 && c.lng !== 0 && c.isActive !== false && c.onDemand !== true);
+  const invalidClients = allClients.filter((c) => (c.lat === 0 || c.lng === 0) && c.isActive !== false && c.onDemand !== true);
   if (invalidClients.length > 0) {
     addLog("warning", "Se encontraron " + invalidClients.length + " clientes sin coordenadas. Se agruparán al final.");
   }
@@ -912,9 +921,24 @@ export async function generateMasterPlan(
     }
   }
 
+  // 5b. PRESERVAR VISITAS EXTRAS / SOBRE PEDIDO YA AGENDADAS EN LA SEMANA ACTUAL (PARA RUTAS ACTIVAS)
+  const activeRouteIdsSet = new Set(activeRoutes.map((r: any) => r.id));
+  const preservedExtras = (existingVisits || []).filter((ev: any) =>
+    ev && ev.isExtra === true && activeRouteIdsSet.has(ev.routeId)
+  );
+  preservedExtras.forEach((ev: any) => {
+    const alreadyExists = allVisits.some(
+      (v: any) => v.clientId === ev.clientId && v.day === ev.day && v.routeId === ev.routeId
+    );
+    if (!alreadyExists) {
+      allVisits.push(ev);
+    }
+  });
+
   // 6. SINCRONIZAR ASIGNACIONES EN allClients PARA PERSISTENCIA
   allClients.forEach((mc: any) => {
-    const visitsForClient = allVisits.filter((v: any) => v.clientId === mc.id);
+    if (mc.onDemand === true) return;
+    const visitsForClient = allVisits.filter((v: any) => v.clientId === mc.id && !v.isExtra);
     if (visitsForClient.length > 0) {
       mc.assignedRouteId = visitsForClient[0].routeId;
       mc.assignedDay = visitsForClient[0].day;

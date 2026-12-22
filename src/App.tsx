@@ -2,7 +2,7 @@ import React, { useEffect, useState, useRef, lazy, Suspense } from 'react';
 import { apiFetch } from './lib/api';
 import { flushOfflineQueue, getOfflineQueue, getPendingVisitStatusMap } from './lib/offlineQueue';
 import { AppState, PlannedVisit, ClientData } from './types';
-import { Truck, Route, LayoutDashboard, Map, Map as MapIcon, Bell, Settings as SettingsIcon, LogOut, CheckCircle2, Navigation, AlertTriangle, RefreshCw, Users, Clock, DollarSign, BarChart3, Factory, ShoppingCart, Layers, Boxes, Activity, PackageCheck, Calculator, FileText, TrendingUp, FolderDown } from 'lucide-react';
+import { Truck, Route, LayoutDashboard, Map, Map as MapIcon, Bell, Settings as SettingsIcon, LogOut, CheckCircle2, Navigation, AlertTriangle, RefreshCw, Users, Clock, DollarSign, BarChart3, Factory, ShoppingCart, Layers, Boxes, Activity, PackageCheck, Calculator, FileText, TrendingUp, FolderDown, Headphones } from 'lucide-react';
 import { motion } from 'motion/react';
 
 // Subcomponents cargados bajo demanda (Code-Splitting para reducir carga inicial y RAM en móviles/PC)
@@ -35,6 +35,7 @@ const NominaRecibosView = lazy(() =>
 );
 const FormatosView = lazy(() => import('./components/FormatosView'));
 const RecipeCalculatorView = lazy(() => import('./components/RecipeCalculatorView'));
+const CustomerServiceView = lazy(() => import('./components/CustomerServiceView'));
 
 
 function App() {
@@ -55,7 +56,7 @@ function App() {
       return { clients: [], visits: [], routes: [], lastSync: null };
     }
   });
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'planner' | 'alerts' | 'clientes' | 'settings' | 'reports' | 'sales_reports' | 'commissions' | 'zones' | 'production' | 'production_lines' | 'recipe_calculator' | 'purchases' | 'supplies_inventory' | 'production_kpis' | 'production_forecast' | 'estado_resultados' | 'contabilidad' | 'recursos_humanos' | 'checadas' | 'nomina' | 'formatos'>('dashboard');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'planner' | 'atencion_clientes' | 'alerts' | 'clientes' | 'settings' | 'reports' | 'sales_reports' | 'commissions' | 'zones' | 'production' | 'production_lines' | 'recipe_calculator' | 'purchases' | 'supplies_inventory' | 'production_kpis' | 'production_forecast' | 'estado_resultados' | 'contabilidad' | 'recursos_humanos' | 'checadas' | 'nomina' | 'formatos'>('dashboard');
   const [calculatorPrefill, setCalculatorPrefill] = useState<CalculatorPrefillPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [isOffline, setIsOffline] = useState(false);
@@ -191,6 +192,7 @@ function App() {
               : newVisits;
             return {
               ...prev,
+              clients: Array.isArray(delta.clients) ? delta.clients : prev.clients,
               visits: fullVisits,
               trackingLogs: Array.isArray(delta.trackingLogs) ? delta.trackingLogs : newLogs,
               users: delta.users || prev.users,
@@ -435,10 +437,11 @@ function App() {
   // Banderas de visibilidad que combinan rol base + menús temporales autorizados
   const showDashboard = !isAuxiliarContable && ((canAccessRoutes || isOperator) || hasExtraMenu('dashboard'));
   const showPlanner = !isAuxiliarContable && ((canAccessRoutes || isOperator) || hasExtraMenu('planner'));
+  const showAtencionClientes = !isAuxiliarContable && !isRH && ((canAccessRoutes || isOperator) || hasExtraMenu('atencion_clientes'));
   const showClientes = !isAuxiliarContable && (canAccessRoutes || hasExtraMenu('clientes'));
   const showReports = !isAuxiliarContable && (canAccessRoutes || hasExtraMenu('reports'));
   const showAlerts = !isAuxiliarContable && (canAccessRoutes || hasExtraMenu('alerts'));
-  const showGroupRoutes = showDashboard || showPlanner || showClientes || showReports || showAlerts;
+  const showGroupRoutes = showDashboard || showPlanner || showAtencionClientes || showClientes || showReports || showAlerts;
 
   const showProductionLines = !isAuxiliarContable && (canAccessProductionLines || hasExtraMenu('production_lines'));
   const showProduction = !isAuxiliarContable && (canAccessProduction || hasExtraMenu('production'));
@@ -489,11 +492,11 @@ function App() {
         setActiveTab('production');
       }
     } else if (user?.role === 'supervisor_rutas' || user?.role === 'supervisor') {
-      if (activeTab !== 'formatos') {
+      if (activeTab !== 'formatos' && activeTab !== 'atencion_clientes') {
         setActiveTab('dashboard');
       }
     } else if (user?.role === 'operator') {
-      if (!['dashboard', 'planner', 'sales_reports', 'commissions'].includes(activeTab)) {
+      if (!['dashboard', 'planner', 'atencion_clientes', 'sales_reports', 'commissions'].includes(activeTab)) {
         setActiveTab('planner');
       }
     }
@@ -764,6 +767,37 @@ function App() {
                 >
                   <Map className={`w-4 h-4 md:w-4.5 md:h-4.5 shrink-0 ${activeTab === 'planner' ? 'text-white' : 'text-blue-600'}`} />
                   <span>Planificador</span>
+                </button>
+              )}
+
+              {/* Atención a Clientes (Ruteros, Supervisor, Gerencia y Admin) */}
+              {showAtencionClientes && (
+                <button 
+                  onClick={() => setActiveTab('atencion_clientes')} 
+                  className={`flex items-center gap-2 md:gap-3 px-3.5 md:px-3 py-2 md:py-2.5 rounded-xl text-xs md:text-sm font-bold transition-all whitespace-nowrap shrink-0 ${
+                    activeTab === 'atencion_clientes' 
+                      ? 'bg-blue-600 text-white shadow-sm' 
+                      : 'text-slate-700 hover:bg-blue-50 hover:text-blue-700 bg-slate-50 md:bg-transparent border border-slate-200/60 md:border-transparent'
+                  }`}
+                >
+                  <Headphones className={`w-4 h-4 md:w-4.5 md:h-4.5 shrink-0 ${activeTab === 'atencion_clientes' ? 'text-white' : 'text-blue-600'}`} />
+                  <span>Atención a Clientes</span>
+                  {(() => {
+                    const opRoute = isOperator && user?.username
+                      ? (state.routes || []).find((r) => r.name?.trim().toLowerCase() === user.username.trim().toLowerCase())
+                      : null;
+                    const pendingExtras = (state.visits || []).filter((v) => {
+                      if (!v.isExtra || v.status !== 'PENDIENTE') return false;
+                      if (isOperator && opRoute) return v.routeId === opRoute.id;
+                      return true;
+                    }).length;
+                    if (pendingExtras === 0) return null;
+                    return (
+                      <span className={`ml-auto text-[10px] font-black px-1.5 py-0.5 rounded-full ${activeTab === 'atencion_clientes' ? 'bg-blue-800 text-white' : 'bg-amber-100 text-amber-800'}`}>
+                        {pendingExtras}
+                      </span>
+                    );
+                  })()}
                 </button>
               )}
 
@@ -1188,6 +1222,15 @@ function App() {
               >
               {activeTab === 'dashboard' && showDashboard && <DashboardView state={state} role={role} user={user} />}
               {activeTab === 'planner' && showPlanner && <PlannerView state={state} role={role} user={user} setState={setState} />}
+              {activeTab === 'atencion_clientes' && showAtencionClientes && (
+                <CustomerServiceView
+                  state={state}
+                  setState={setState}
+                  role={role}
+                  user={user}
+                  onGoToPlanner={() => setActiveTab('planner')}
+                />
+              )}
               {activeTab === 'clientes' && showClientes && <ClientsView state={state} setState={setState} role={role} user={user} />}
               {activeTab === 'reports' && showReports && (
                 <>
