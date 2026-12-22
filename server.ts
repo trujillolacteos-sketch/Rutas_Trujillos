@@ -89,6 +89,13 @@ import {
   retryPipelineOdooSync,
   deletePipelineLot
 } from './server/productionPipelineService.ts';
+import {
+  listCostingRecords,
+  loadCostingAuditLog,
+  applyCostingCorrection,
+  syncCostsAndLotsFromGoogleSheets,
+  rescueAndRecalculateLot
+} from './server/productionCostingCorrectionService.ts';
 
 import {
   calculateProductionForecast,
@@ -2240,6 +2247,102 @@ async function startServer() {
         return res.status(403).json({ error: 'Solo Gerencia o Supervisión pueden eliminar lotes.' });
       }
       const result = deletePipelineLot(req.params.lotId);
+      res.json(result);
+    } catch (err: any) {
+      res.status(500).json({ success: false, message: err.message });
+    }
+  });
+
+  // ==========================================
+  // RECOSTEO INDIVIDUAL DE LOTES (SOLO ESE LOTE Y SUS HIJOS · GERENCIA Y ADMIN)
+  // ==========================================
+  const canCorrectCostings = (role: string) => ['admin', 'gerencia'].includes(role);
+  const canViewCapturedLotsHistory = (role: string) =>
+    ['admin', 'gerencia', 'supervisor_produccion', 'produccion', 'produccion_linea'].includes(role);
+
+  const resolveCostingRole = async (req: AuthRequest): Promise<string> => {
+    const headerRole = String(req.headers['x-user-role'] || '').trim().toLowerCase();
+    const headerUser = String(req.headers['x-username'] || '').trim().toLowerCase();
+    if (req.user?.uid && req.user.uid !== 'local-admin') {
+      const fbRole = await getUserRole(req.user.uid);
+      if (fbRole && fbRole !== 'user') return fbRole;
+    }
+    if (headerUser) {
+      const state = loadState();
+      const matched = (state.users || []).find(
+        (u: any) => String(u.username || '').trim().toLowerCase() === headerUser
+      );
+      if (matched?.role) return String(matched.role).trim().toLowerCase();
+    }
+    if (headerRole) return headerRole;
+    return await getUserRole(req.user!.uid);
+  };
+
+  app.get('/api/production/costing-corrections/list', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const role = await resolveCostingRole(req);
+      if (!canViewCapturedLotsHistory(role)) {
+        return res.status(403).json({ error: 'Acceso restringido al historial de lotes de producción.' });
+      }
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(listCostingRecords());
+    } catch (err: any) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  app.get('/api/production/costing-corrections/audit', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const role = await resolveCostingRole(req);
+      if (!canCorrectCostings(role)) {
+        return res.status(403).json({ error: 'Forbidden' });
+      }
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(loadCostingAuditLog());
+    } catch (err: any) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  app.post('/api/production/costing-corrections/sync-sheets', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const role = await resolveCostingRole(req);
+      if (!canCorrectCostings(role)) {
+        return res.status(403).json({ success: false, message: 'Solo Administración o Gerencia pueden sincronizar desde Google Sheets.' });
+      }
+      const result = await syncCostsAndLotsFromGoogleSheets();
+      res.json(result);
+    } catch (err: any) {
+      res.status(500).json({ success: false, message: err.message });
+    }
+  });
+
+  app.post('/api/production/costing-corrections/rescue-recalculate', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const role = await resolveCostingRole(req);
+      if (!canCorrectCostings(role)) {
+        return res.status(403).json({ success: false, message: 'Solo Administración o Gerencia pueden recalcular lotes.' });
+      }
+      const result = await rescueAndRecalculateLot({
+        ...req.body,
+        usuario: req.body?.usuario || req.headers['x-username'] || req.user?.email || role
+      });
+      res.json(result);
+    } catch (err: any) {
+      res.status(500).json({ success: false, message: err.message });
+    }
+  });
+
+  app.post('/api/production/costing-corrections/apply', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const role = await resolveCostingRole(req);
+      if (!canCorrectCostings(role)) {
+        return res.status(403).json({ success: false, message: 'Solo Administración o Gerencia pueden recostear lotes.' });
+      }
+      const result = await applyCostingCorrection({
+        ...req.body,
+        usuario: req.body?.usuario || req.headers['x-username'] || req.user?.email || role
+      });
       res.json(result);
     } catch (err: any) {
       res.status(500).json({ success: false, message: err.message });

@@ -8,6 +8,7 @@ import {
   formatScaleDisplay
 } from '../lib/recipeEngine';
 import type { CalculatorPrefillPayload } from './RecipeCalculatorView';
+import CostingCorrectionTab from './CostingCorrectionTab';
 import {
   Milk,
   Flame,
@@ -31,7 +32,8 @@ import {
   Check,
   X,
   Calculator,
-  ShieldAlert
+  ShieldAlert,
+  Wrench
 } from 'lucide-react';
 
 interface ProductionPipelineViewProps {
@@ -69,10 +71,12 @@ export default function ProductionPipelineView({
   onOpenCalculator
 }: ProductionPipelineViewProps) {
   const isSupervisorOrAdmin = ['admin', 'gerencia', 'supervisor_produccion'].includes(role);
+  const isGerenciaOrAdmin = ['admin', 'gerencia'].includes(role);
   const todayStr = new Date().toISOString().slice(0, 10);
 
   // Main tabs
   const [mainTab, setMainTab] = useState<'planta' | 'trazabilidad' | 'inventario' | 'costos'>('planta');
+  const [recosteoTargetLot, setRecosteoTargetLot] = useState<string | null>(null);
   const [activePhase, setActivePhase] = useState<'recepcion_leche' | 'descremado' | 'base' | 'especializacion' | 'empaque'>('base');
 
   // Data from backend
@@ -1102,7 +1106,7 @@ export default function ProductionPipelineView({
       <div className="flex gap-2 overflow-x-auto pb-1">
         {[
           { id: 'planta', label: 'Proceso de Planta', icon: Sparkles },
-          { id: 'trazabilidad', label: 'Trazabilidad e Historial', icon: GitBranch },
+          { id: 'trazabilidad', label: 'Historial de Producción', icon: GitBranch },
           { id: 'inventario', label: 'Inventario Odoo (WH/Stock)', icon: Boxes },
           ...(isSupervisorOrAdmin ? [{ id: 'costos', label: 'Costos de Insumos', icon: Settings }] : [])
         ].map((t) => {
@@ -2828,10 +2832,20 @@ export default function ProductionPipelineView({
       )}
 
       {/* ================================================================ */}
-      {/* TAB 2: TRAZABILIDAD E HISTORIAL COMPLETO */}
+      {/* TAB 2: HISTORIAL DE PRODUCCIÓN, LOTES CAPTURADOS Y RECOSTEO */}
       {/* ================================================================ */}
       {mainTab === 'trazabilidad' && (
         <div className="space-y-4">
+          {/* Lotes Capturados + Recosteo Individual (solo afecta a ese lote y sus hijos) */}
+          <CostingCorrectionTab
+            user={user}
+            role={role}
+            canEdit={isGerenciaOrAdmin}
+            openLotQuery={recosteoTargetLot}
+            onOpenLotHandled={() => setRecosteoTargetLot(null)}
+            onSaved={loadAllData}
+          />
+
           <div className="bg-white rounded-3xl border border-slate-200 p-5 shadow-sm space-y-3">
             <h3 className="font-black text-slate-900 text-base">Buscador de Trazabilidad Completa (Origen ↔ Producto Final)</h3>
             <div className="flex gap-2">
@@ -2871,7 +2885,18 @@ export default function ProductionPipelineView({
                         ) : (
                           [...(tree.recepcionLeche || []), ...(tree.descremado || [])].map((r: any) => (
                             <div key={r.id} className="py-1 border-b border-slate-100 last:border-0">
-                              <b className="font-mono">{r.lote}</b> · {r.familiaNombre} ({r.cantidadInicial} {r.unidad})
+                              <div className="flex items-center justify-between gap-1">
+                                <span><b className="font-mono">{r.lote}</b> · {r.familiaNombre} ({r.cantidadInicial} {r.unidad})</span>
+                                {isGerenciaOrAdmin && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setRecosteoTargetLot(r.id)}
+                                    className="px-1.5 py-0.5 bg-amber-100 hover:bg-amber-200 text-amber-900 rounded text-[10px] font-bold shrink-0"
+                                  >
+                                    Recostear
+                                  </button>
+                                )}
+                              </div>
                               {r.termoNumero && <div className="text-[10px] text-teal-700">{r.termoNumero}</div>}
                             </div>
                           ))
@@ -2881,7 +2906,18 @@ export default function ProductionPipelineView({
                         <div className="text-[10px] font-bold uppercase text-amber-600 mb-1">Base / Pasta + Lotes Insumos</div>
                         {tree.bases.map((b: any) => (
                           <div key={b.id} className="py-1 border-b border-slate-100 last:border-0 space-y-1">
-                            <div><b className="font-mono">{b.lote}</b> · {b.familiaNombre} ({b.cantidadInicial} {b.unidad})</div>
+                            <div className="flex items-center justify-between gap-1">
+                              <span><b className="font-mono">{b.lote}</b> · {b.familiaNombre} ({b.cantidadInicial} {b.unidad})</span>
+                              {isGerenciaOrAdmin && (
+                                <button
+                                  type="button"
+                                  onClick={() => setRecosteoTargetLot(b.id)}
+                                  className="px-1.5 py-0.5 bg-amber-100 hover:bg-amber-200 text-amber-900 rounded text-[10px] font-bold shrink-0"
+                                >
+                                  Recostear
+                                </button>
+                              )}
+                            </div>
                             {(b.registrosInsumos || []).filter((i: any) => i.loteOrigen).length > 0 && (
                               <div className="flex flex-wrap gap-1">
                                 {(b.registrosInsumos || []).filter((i: any) => i.loteOrigen).map((ins: any, ii: number) => (
@@ -2898,7 +2934,18 @@ export default function ProductionPipelineView({
                         <div className="text-[10px] font-bold uppercase text-indigo-600 mb-1">Especialización / Desuerado</div>
                         {tree.especializaciones.map((e: any) => (
                           <div key={e.id} className="py-1 border-b border-slate-100 last:border-0 space-y-1">
-                            <div><b className="font-mono">{e.lote}</b> · {e.subtipoNombre} {e.saborVariante} ({e.cantidadInicial} {e.unidad})</div>
+                            <div className="flex items-center justify-between gap-1">
+                              <span><b className="font-mono">{e.lote}</b> · {e.subtipoNombre} {e.saborVariante} ({e.cantidadInicial} {e.unidad})</span>
+                              {isGerenciaOrAdmin && (
+                                <button
+                                  type="button"
+                                  onClick={() => setRecosteoTargetLot(e.id)}
+                                  className="px-1.5 py-0.5 bg-amber-100 hover:bg-amber-200 text-amber-900 rounded text-[10px] font-bold shrink-0"
+                                >
+                                  Recostear
+                                </button>
+                              )}
+                            </div>
                             {(e.registrosInsumos || []).filter((i: any) => i.loteOrigen).map((ins: any, ii: number) => (
                               <span key={ii} className="inline-block mr-1 text-[10px] bg-indigo-50 border border-indigo-200 text-indigo-900 px-1.5 py-0.5 rounded font-mono">
                                 {ins.nombre}: <b>{ins.loteOrigen}</b>
@@ -2911,11 +2958,22 @@ export default function ProductionPipelineView({
                         <div className="text-[10px] font-bold uppercase text-emerald-600 mb-1">Empaques + Odoo WH/Stock</div>
                         {tree.empaques.map((emp: any) => (
                           <div key={emp.id} className="py-1 border-b border-slate-100 last:border-0 space-y-1">
-                            <div className="flex items-center justify-between">
+                            <div className="flex items-center justify-between gap-1">
                               <b className="font-mono">{emp.lote}</b>
-                              <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${emp.odooSynced ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}>
-                                {emp.odooSynced ? 'Odoo OK' : 'Pendiente'}
-                              </span>
+                              <div className="flex items-center gap-1">
+                                {isGerenciaOrAdmin && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setRecosteoTargetLot(emp.id)}
+                                    className="px-1.5 py-0.5 bg-amber-100 hover:bg-amber-200 text-amber-900 rounded text-[10px] font-bold"
+                                  >
+                                    Recostear
+                                  </button>
+                                )}
+                                <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${emp.odooSynced ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}>
+                                  {emp.odooSynced ? 'Odoo OK' : 'Pendiente'}
+                                </span>
+                              </div>
                             </div>
                             {(emp.itemsEmpaque || []).map((it: any, ii: number) => (
                               <div key={ii} className="text-[11px] text-slate-600">
@@ -2952,6 +3010,7 @@ export default function ProductionPipelineView({
                       <th className="px-3 py-2.5">Productos</th>
                       <th className="px-3 py-2.5 text-right">Kg / Pz</th>
                       <th className="px-3 py-2.5 text-center">Odoo WH/Stock</th>
+                      {isGerenciaOrAdmin && <th className="px-3 py-2.5 text-right">Recosteo</th>}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -2991,6 +3050,17 @@ export default function ProductionPipelineView({
                             </button>
                           )}
                         </td>
+                        {isGerenciaOrAdmin && (
+                          <td className="px-3 py-2.5 text-right">
+                            <button
+                              type="button"
+                              onClick={() => setRecosteoTargetLot(emp.id)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-[11px] font-bold"
+                            >
+                              <Wrench className="w-3 h-3" /> Recostear
+                            </button>
+                          </td>
+                        )}
                       </tr>
                     ))}
                   </tbody>
@@ -3131,6 +3201,8 @@ export default function ProductionPipelineView({
           </div>
         </div>
       )}
+
+      {/* Recosteo movido dentro de la pestaña Historial de Producción */}
 
       {/* Modal: Actualizar Peso Post-Desuerado (1–3 días) */}
       {desueradoModalLot && (

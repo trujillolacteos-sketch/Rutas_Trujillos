@@ -18,8 +18,10 @@ import {
   AlertTriangle,
   FileSpreadsheet,
   Factory,
-  ChevronDown
+  ChevronDown,
+  Wrench
 } from 'lucide-react';
+import CostingCorrectionTab from './CostingCorrectionTab';
 import {
   ResponsiveContainer,
   ComposedChart,
@@ -142,6 +144,8 @@ export default function ProductionKpisView({
   const [endDate, setEndDate] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [activeTab, setActiveTab] = useState<'graficos' | 'categorias' | 'lineas' | 'lotes'>('graficos');
+  const [recosteoLotQuery, setRecosteoLotQuery] = useState<string | null>(null);
+  const isGerenciaOrAdmin = ['admin', 'gerencia'].includes((role || user?.role || '').toLowerCase());
 
   // Compute dates based on preset
   const handlePresetChange = (preset: 'all' | '2026' | '2025' | 'today' | 'week' | 'month' | 'last30' | 'custom') => {
@@ -869,18 +873,19 @@ export default function ProductionKpisView({
                   <th className="py-3 px-3 text-right text-emerald-600">Kg Empacados</th>
                   <th className="py-3 px-3 text-center">% Aprovechamiento</th>
                   <th className="py-3 px-4 text-right">Costo / Kg</th>
+                  {isGerenciaOrAdmin && <th className="py-3 px-3 text-right">Recosteo</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {data?.recentBatches.length === 0 ? (
                   <tr>
-                    <td colSpan={9} className="py-10 text-center text-slate-400">
+                    <td colSpan={isGerenciaOrAdmin ? 10 : 9} className="py-10 text-center text-slate-400">
                       Sin lotes registrados para el periodo seleccionado.
                     </td>
                   </tr>
                 ) : (
                   data?.recentBatches.map(b => (
-                    <tr key={b.lote} className="hover:bg-slate-50/80 transition-colors">
+                    <tr key={`${b.sourceKind || 'live'}-${b.lote}-${b.fechaProduccion}`} className="hover:bg-slate-50/80 transition-colors">
                       <td className="py-3.5 px-4 font-mono font-bold text-slate-800">{b.lote}</td>
                       <td className="py-3.5 px-3 text-xs text-slate-500">{b.fechaProduccion}</td>
                       <td className="py-3.5 px-4 text-xs font-semibold text-slate-700">{b.categoria}</td>
@@ -902,6 +907,22 @@ export default function ProductionKpisView({
                         )}
                       </td>
                       <td className="py-3.5 px-4 text-right font-bold text-slate-800">${b.costoPorKg.toFixed(2)}</td>
+                      {isGerenciaOrAdmin && (
+                        <td className="py-3.5 px-3 text-right">
+                          {b.sourceKind !== 'historical' ? (
+                            <button
+                              type="button"
+                              onClick={() => setRecosteoLotQuery(b.lote)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-[11px] font-bold"
+                              title="Ver insumos y recostear solo este lote y sus hijos"
+                            >
+                              <Wrench className="w-3 h-3" /> Recostear
+                            </button>
+                          ) : (
+                            <span className="text-[10px] text-slate-400">Histórico</span>
+                          )}
+                        </td>
+                      )}
                     </tr>
                   ))
                 )}
@@ -909,6 +930,18 @@ export default function ProductionKpisView({
             </table>
           </div>
         </div>
+      )}
+
+      {isGerenciaOrAdmin && (
+        <CostingCorrectionTab
+          modalOnly
+          canEdit
+          user={user}
+          role={role}
+          openLotQuery={recosteoLotQuery}
+          onOpenLotHandled={() => setRecosteoLotQuery(null)}
+          onSaved={fetchKpis}
+        />
       )}
     </div>
   );
