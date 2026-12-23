@@ -1,5 +1,9 @@
-import { AppState, ClientData, PlannedVisit } from '../src/types';
+import { AppState, ClientData, PlannedVisit, UnregisteredClientReport } from '../src/types';
 import { haversineMeters, optimizeRouteOrderWithRoads } from './roadRoutingService';
+import { getGoogleAccessToken } from './googleCredentials';
+
+const MASTER_SPREADSHEET_ID = process.env.NEW_SPREADSHEET_ID || '1Qh14NXamdskjHWPQj2VaijhwBGPSvSaPl2d76fEvElE';
+const UNREGISTERED_SHEET_TAB = 'Clientes_No_Registrados';
 
 export const DEPOT_COORDS = { lat: 21.343263, lng: -102.264407 };
 
@@ -463,5 +467,81 @@ export async function refreshRouteGeometryBestEffort(
     return true;
   } catch {
     return false;
+  }
+}
+
+/**
+ * Respaldo asíncrono (best-effort) de reportes de clientes no registrados en la pestaña
+ * `Clientes_No_Registrados` del Google Sheet maestro para consulta de Gerencia y Administración.
+ */
+export async function appendUnregisteredClientReportToSheet(report: UnregisteredClientReport): Promise<void> {
+  try {
+    const token = await getGoogleAccessToken();
+    if (!token) return;
+
+    const metaRes = await fetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${MASTER_SPREADSHEET_ID}?fields=sheets.properties.title`,
+      { headers: { Authorization: `Bearer ${token}` } }
+    );
+    if (!metaRes.ok) return;
+    const metaData: any = await metaRes.json();
+    const exists = (metaData.sheets || []).some(
+      (s: any) => s?.properties?.title === UNREGISTERED_SHEET_TAB
+    );
+
+    if (!exists) {
+      await fetch(
+        `https://sheets.googleapis.com/v4/spreadsheets/${MASTER_SPREADSHEET_ID}:batchUpdate`,
+        {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            requests: [{ addSheet: { properties: { title: UNREGISTERED_SHEET_TAB } } }]
+          })
+        }
+      );
+      await fetch(
+        `https://sheets.googleapis.com/v4/spreadsheets/${MASTER_SPREADSHEET_ID}/values/${encodeURIComponent(UNREGISTERED_SHEET_TAB)}!A1:M1?valueInputOption=USER_ENTERED`,
+        {
+          method: 'PUT',
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            values: [[
+              'ID Reporte', 'Fecha/Hora', 'Ruta', 'Día', 'Reportado Por',
+              'Nombre Cliente', 'Teléfono', 'Dirección / Referencia', 'Ciudad',
+              'Latitud', 'Longitud', 'Google Maps', 'Notas / Estatus'
+            ]]
+          })
+        }
+      );
+    }
+
+    const mapsUrl = `https://www.google.com/maps?q=${report.lat},${report.lng}`;
+    await fetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${MASTER_SPREADSHEET_ID}/values/${encodeURIComponent(UNREGISTERED_SHEET_TAB)}!A:M:append?valueInputOption=USER_ENTERED`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          values: [[
+            report.id,
+            report.reportedAt,
+            report.routeName,
+            report.day,
+            report.reportedBy,
+            report.clientName,
+            report.phone || '',
+            report.addressReference || '',
+            report.city || '',
+            report.lat,
+            report.lng,
+            mapsUrl,
+            `${report.status}${report.notes ? ' | ' + report.notes : ''}`
+          ]]
+        })
+      }
+    );
+  } catch (err: any) {
+    console.warn('[customerServiceService] Aviso guardando cliente no registrado en Sheets:', err?.message);
   }
 }

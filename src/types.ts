@@ -57,6 +57,29 @@ export interface PlannedVisit {
   addedAt?: string;
   proximityMeters?: number | null;
   nearestStopName?: string | null;
+  isUrgency?: boolean;
+  unregisteredReportId?: string;
+}
+
+export interface UnregisteredClientReport {
+  id: string;
+  reportedAt: string;
+  routeId: number;
+  routeName: string;
+  day: string;
+  reportedBy: string;
+  clientName: string;
+  phone?: string;
+  addressReference?: string;
+  city?: string;
+  notes?: string;
+  lat: number;
+  lng: number;
+  gpsAccuracy?: number | null;
+  status: 'PENDIENTE' | 'REGISTRADO_ODOO' | 'DESCARTADO';
+  resolvedBy?: string;
+  resolvedAt?: string;
+  resolutionNotes?: string;
 }
 
 export interface TrackingLog {
@@ -83,6 +106,7 @@ export interface AppState {
   routes: RouteConfig[];
   syncLogs?: SyncLog[];
   trackingLogs?: TrackingLog[]; // Added tracking logs
+  unregisteredClientReports?: UnregisteredClientReport[];
   lastSync: string | null;
   users?: any[];
   clientOverrides?: Record<number, { visitFrequency?: number, isActive?: boolean, assignedRouteId?: number, permanentRouteId?: number, assignedDay?: string, permanentDay?: string, assignedDays?: string[], permanentDays?: string[], clientType?: string, onDemand?: boolean, onDemandUpdatedBy?: string, onDemandUpdatedAt?: string }>;

@@ -594,6 +594,50 @@ export default function ClientsView({
           </div>
         )}
 
+        {/* Banner de Clientes No Registrados reportados desde ruta (Gerencia y Admin) */}
+        {isGerenciaOrAdmin && (() => {
+          const pendingUnreg = (state.unregisteredClientReports || []).filter((r) => r.status === 'PENDIENTE');
+          if (pendingUnreg.length === 0) return null;
+          return (
+            <div className="p-4 bg-rose-50 border border-rose-200 rounded-2xl text-xs text-rose-950 space-y-2 shadow-2xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 font-black text-sm text-rose-900">
+                  <MapPin className="w-4 h-4 text-rose-600 shrink-0" />
+                  <span>
+                    {pendingUnreg.length} cliente(s) no registrado(s) reportado(s) en ruta con coordenadas GPS (listos para alta en Odoo)
+                  </span>
+                </div>
+                <span className="text-[11px] font-bold text-rose-700">
+                  Ver y gestionar en Atención a Clientes → Por Registrar en Odoo
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {pendingUnreg.slice(0, 4).map((rep) => (
+                  <div key={rep.id} className="bg-white border border-rose-200 rounded-xl px-3 py-1.5 flex items-center gap-2">
+                    <span className="font-bold text-slate-900">{rep.clientName}</span>
+                    <span className="font-mono text-[11px] text-indigo-700">
+                      {rep.lat}, {rep.lng}
+                    </span>
+                    <a
+                      href={`https://www.google.com/maps?q=${rep.lat},${rep.lng}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-blue-600 hover:underline font-bold inline-flex items-center gap-0.5"
+                    >
+                      Mapa <ExternalLink className="w-3 h-3" />
+                    </a>
+                  </div>
+                ))}
+                {pendingUnreg.length > 4 && (
+                  <span className="text-[11px] font-bold text-rose-700 self-center">
+                    +{pendingUnreg.length - 4} más...
+                  </span>
+                )}
+              </div>
+            </div>
+          );
+        })()}
+
         <div className="flex gap-2 overflow-x-auto pb-2 -mx-4 px-4 sm:mx-0 sm:px-0 sm:pb-0 hide-scrollbar">
           <button
             onClick={() => setActiveTab("directorio")}

@@ -2,8 +2,9 @@ import React, { useState, useEffect, useRef } from 'react';
 import { apiFetch } from '../lib/api';
 import { enqueueOfflineAction } from '../lib/offlineQueue';
 import { AppState, PlannedVisit, ClientData } from '../types';
-import { Map, Volume2, VolumeX, ShoppingCart, CheckCircle, Store, ChevronUp, ChevronDown, Clock, MapPin, AlertTriangle, XCircle, Wand2, Navigation, FileSpreadsheet, Copy, Check, Key, Eye, EyeOff, ExternalLink, User, X } from 'lucide-react';
+import { Map, Volume2, VolumeX, ShoppingCart, CheckCircle, Store, ChevronUp, ChevronDown, Clock, MapPin, AlertTriangle, XCircle, Wand2, Navigation, FileSpreadsheet, Copy, Check, Key, Eye, EyeOff, ExternalLink, User, X, Zap } from 'lucide-react';
 import RouteMap from './RouteMap';
+import UnscheduledClientModal from './UnscheduledClientModal';
 
 function getDistance(lat1: number, lon1: number, lat2: number, lon2: number): number {
   const R = 6371e3; // metres
@@ -90,6 +91,7 @@ export default function PlannerView({ state, role, user, setState }: { state: Ap
     }
   };
   const [skipVisitModal, setSkipVisitModal] = useState<PlannedVisit | null>(null);
+  const [showUnscheduledModal, setShowUnscheduledModal] = useState<boolean>(false);
   const lastLocationRef = React.useRef<{ lat: number, lng: number, time: number } | null>(null);
   const wakeLockRef = React.useRef<any>(null);
 
@@ -849,11 +851,31 @@ export default function PlannerView({ state, role, user, setState }: { state: Ap
     );
   };
 
+  const activeRouteObj = allowedRoutes.find((r) => r.id === selectedRoute) || allowedRoutes[0] || null;
+
+  const renderUnscheduledModal = () => (
+    <UnscheduledClientModal
+      open={showUnscheduledModal}
+      onClose={() => setShowUnscheduledModal(false)}
+      state={state}
+      setState={setState}
+      routeId={activeRouteObj?.id || selectedRoute}
+      routeName={activeRouteObj?.name || user?.username || 'Ruta'}
+      day={selectedDay}
+      userLocation={userLocation}
+      gpsAccuracy={gpsAccuracy}
+      role={role}
+      user={user}
+      onOpenPos={(visit) => handleDirectOpenPos(visit)}
+    />
+  );
+
   if (isNavigating) {
     return (
       <div className="fixed inset-0 z-50 bg-slate-900 flex flex-col">
         {renderSkipModal()}
         {renderReachedModal()}
+        {renderUnscheduledModal()}
         
         <div className="bg-slate-900 text-white p-3 sm:p-4 flex flex-wrap justify-between items-center shadow-md z-10 gap-2">
           <div className="flex items-center gap-3">
@@ -914,6 +936,15 @@ export default function PlannerView({ state, role, user, setState }: { state: Ap
             routeMetrics={state.routeMetrics}
             selectedDay={selectedDay}
           />
+          <button
+            type="button"
+            onClick={() => setShowUnscheduledModal(true)}
+            className="absolute top-3 right-3 z-[1000] bg-amber-600 hover:bg-amber-700 active:scale-95 text-white px-3.5 py-2.5 rounded-2xl shadow-xl border border-amber-400/60 text-xs sm:text-sm font-black flex items-center gap-1.5 transition-all"
+            title="Visitar un cliente fuera de ruta como urgencia o reportar cliente no registrado"
+          >
+            <Zap className="w-4 h-4 shrink-0" />
+            <span>Cliente sin Programación</span>
+          </button>
           {activeVisit && (
             <div className="absolute bottom-4 sm:bottom-6 left-1/2 -translate-x-1/2 z-[1000] w-full max-w-lg px-3 sm:px-4">
               <div className="bg-white rounded-3xl shadow-2xl p-4 sm:p-5 flex flex-col gap-3 border border-slate-100">
@@ -977,6 +1008,7 @@ export default function PlannerView({ state, role, user, setState }: { state: Ap
     <div className="space-y-6 h-full flex flex-col">
       {renderSkipModal()}
       {renderReachedModal()}
+      {renderUnscheduledModal()}
       
       <header className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
         <div>
@@ -1086,6 +1118,15 @@ export default function PlannerView({ state, role, user, setState }: { state: Ap
               routeMetrics={state.routeMetrics}
               selectedDay={selectedDay}
             />
+            <button
+              type="button"
+              onClick={() => setShowUnscheduledModal(true)}
+              className="absolute top-3 right-3 z-[1000] bg-amber-600 hover:bg-amber-700 active:scale-95 text-white px-3.5 py-2.5 rounded-2xl shadow-lg border border-amber-400/70 text-xs sm:text-sm font-black flex items-center gap-1.5 transition-all"
+              title="Visitar un cliente fuera de ruta como urgencia o reportar cliente no registrado"
+            >
+              <Zap className="w-4 h-4 shrink-0" />
+              <span>Cliente sin Programación</span>
+            </button>
           </div>
 
           {activeVisit && (
@@ -1232,8 +1273,8 @@ export default function PlannerView({ state, role, user, setState }: { state: Ap
                             {v.status}
                           </span>
                           {v.isExtra && (
-                            <span className="text-[9px] font-black uppercase tracking-wider px-1.5 py-0.5 rounded-md bg-indigo-600 text-white">
-                              EXTRA{v.isOnDemandClient ? ' · SOBRE PEDIDO' : ''}
+                            <span className={`text-[9px] font-black uppercase tracking-wider px-1.5 py-0.5 rounded-md text-white ${v.isUrgency ? 'bg-amber-600' : 'bg-indigo-600'}`}>
+                              {v.isUrgency ? 'URGENCIA' : 'EXTRA'}{v.isOnDemandClient ? ' · SOBRE PEDIDO' : ''}
                             </span>
                           )}
                           {v.isExtra && v.orderMethod && (

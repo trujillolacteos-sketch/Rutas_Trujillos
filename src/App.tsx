@@ -195,6 +195,7 @@ function App() {
               clients: Array.isArray(delta.clients) ? delta.clients : prev.clients,
               visits: fullVisits,
               trackingLogs: Array.isArray(delta.trackingLogs) ? delta.trackingLogs : newLogs,
+              unregisteredClientReports: Array.isArray(delta.unregisteredClientReports) ? delta.unregisteredClientReports : prev.unregisteredClientReports,
               users: delta.users || prev.users,
               settings: delta.settings || prev.settings,
               routes: delta.routes || prev.routes,
@@ -791,10 +792,23 @@ function App() {
                       if (isOperator && opRoute) return v.routeId === opRoute.id;
                       return true;
                     }).length;
-                    if (pendingExtras === 0) return null;
+                    const pendingUnreg = !isOperator
+                      ? (state.unregisteredClientReports || []).filter((r) => r.status === 'PENDIENTE').length
+                      : 0;
+                    const totalBadge = pendingExtras + pendingUnreg;
+                    if (totalBadge === 0) return null;
                     return (
-                      <span className={`ml-auto text-[10px] font-black px-1.5 py-0.5 rounded-full ${activeTab === 'atencion_clientes' ? 'bg-blue-800 text-white' : 'bg-amber-100 text-amber-800'}`}>
-                        {pendingExtras}
+                      <span
+                        className={`ml-auto text-[10px] font-black px-1.5 py-0.5 rounded-full ${
+                          activeTab === 'atencion_clientes'
+                            ? 'bg-blue-800 text-white'
+                            : pendingUnreg > 0
+                            ? 'bg-rose-600 text-white'
+                            : 'bg-amber-100 text-amber-800'
+                        }`}
+                        title={pendingUnreg > 0 ? `${pendingExtras} extra(s) · ${pendingUnreg} cliente(s) nuevo(s) por registrar en Odoo` : undefined}
+                      >
+                        {totalBadge}
                       </span>
                     );
                   })()}

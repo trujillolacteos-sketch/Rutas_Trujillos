@@ -25,7 +25,10 @@ import {
   X,
   RotateCcw,
   Clock,
-  ExternalLink
+  ExternalLink,
+  Copy,
+  Check,
+  MapPinned
 } from 'lucide-react';
 
 interface RouteSuggestion {
@@ -118,7 +121,10 @@ export default function CustomerServiceView({
     ) || null;
   }, [isOperator, user?.username, activeRoutes]);
 
-  const [subTab, setSubTab] = useState<'agregar' | 'activas' | 'sobre_pedido'>('agregar');
+  const [subTab, setSubTab] = useState<'agregar' | 'activas' | 'sobre_pedido' | 'por_registrar'>('agregar');
+  const [unregFilter, setUnregFilter] = useState<'PENDIENTE' | 'ALL'>('PENDIENTE');
+  const [copiedReportId, setCopiedReportId] = useState<string | null>(null);
+  const [updatingReportId, setUpdatingReportId] = useState<string | null>(null);
 
   // Estado para Agregar Visita Extra
   const [selectedDay, setSelectedDay] = useState<string>(getCurrentDayName());
@@ -166,6 +172,68 @@ export default function CustomerServiceView({
     () => (state.clients || []).filter((c) => isClientOnDemand(c)).sort((a, b) => a.name.localeCompare(b.name)),
     [state.clients, state.clientOverrides]
   );
+
+  const allUnregisteredReports = useMemo(
+    () =>
+      [...(state.unregisteredClientReports || [])].sort((a, b) =>
+        (b.reportedAt || '').localeCompare(a.reportedAt || '')
+      ),
+    [state.unregisteredClientReports]
+  );
+
+  const pendingUnregisteredReports = useMemo(
+    () => allUnregisteredReports.filter((r) => r.status === 'PENDIENTE'),
+    [allUnregisteredReports]
+  );
+
+  const visibleUnregisteredReports = useMemo(
+    () =>
+      unregFilter === 'PENDIENTE'
+        ? pendingUnregisteredReports
+        : allUnregisteredReports,
+    [unregFilter, pendingUnregisteredReports, allUnregisteredReports]
+  );
+
+  const handleUpdateUnregisteredStatus = async (
+    reportId: string,
+    status: 'PENDIENTE' | 'REGISTRADO_ODOO' | 'DESCARTADO'
+  ) => {
+    if (!isSupervisorOrManagement) return;
+    setUpdatingReportId(reportId);
+    try {
+      const res = await apiFetch(
+        `/api/customer-service/unregistered-reports/${encodeURIComponent(reportId)}`,
+        {
+          method: 'PATCH',
+          headers: authHeaders,
+          body: JSON.stringify({ status }),
+        }
+      );
+      const data = await res.json();
+      if (res.ok && data.success) {
+        setState((prev) => ({
+          ...prev,
+          unregisteredClientReports: Array.isArray(data.unregisteredClientReports)
+            ? data.unregisteredClientReports
+            : prev.unregisteredClientReports,
+          stateVersion: data.stateVersion || prev.stateVersion,
+        }));
+      } else {
+        alert(data?.error || 'No se pudo actualizar el reporte.');
+      }
+    } catch (err: any) {
+      alert(err?.message || 'Error de conexión.');
+    } finally {
+      setUpdatingReportId(null);
+    }
+  };
+
+  const handleCopyCoords = (reportId: string, lat: number, lng: number) => {
+    const text = `${lat}, ${lng}`;
+    navigator.clipboard?.writeText(text).catch(() => {});
+    setCopiedReportId(reportId);
+    setTimeout(() => setCopiedReportId((curr) => (curr === reportId ? null : curr)), 2000);
+  };
 
   const regularClientsForOnDemandAdd = useMemo(() => {
     const q = addOnDemandQuery.trim().toLowerCase();
@@ -519,6 +587,32 @@ export default function CustomerServiceView({
               <p className="text-xs font-bold text-slate-800">Fuera de ruta</p>
             </div>
           </div>
+
+          {isSupervisorOrManagement && (
+            <button
+              type="button"
+              onClick={() => setSubTab('por_registrar')}
+              className={`border rounded-2xl px-3.5 py-2 shadow-2xs flex items-center gap-2.5 text-left transition-colors ${
+                pendingUnregisteredReports.length > 0
+                  ? 'bg-rose-50 border-rose-300 hover:bg-rose-100'
+                  : 'bg-white border-slate-200 hover:bg-slate-50'
+              }`}
+            >
+              <div
+                className={`w-8 h-8 rounded-xl flex items-center justify-center font-black text-sm ${
+                  pendingUnregisteredReports.length > 0
+                    ? 'bg-rose-600 text-white'
+                    : 'bg-slate-100 text-slate-600'
+                }`}
+              >
+                {pendingUnregisteredReports.length}
+              </div>
+              <div>
+                <p className="text-[10px] font-bold uppercase text-rose-600">Alta Odoo</p>
+                <p className="text-xs font-bold text-slate-800">No registrados</p>
+              </div>
+            </button>
+          )}
         </div>
       </header>
 
@@ -585,25 +679,53 @@ export default function CustomerServiceView({
         </button>
 
         {isSupervisorOrManagement && (
-          <button
-            type="button"
-            onClick={() => setSubTab('sobre_pedido')}
-            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-bold transition-all ${
-              subTab === 'sobre_pedido'
-                ? 'bg-amber-600 text-white shadow-sm'
-                : 'bg-white border border-amber-200 text-amber-800 hover:bg-amber-50'
-            }`}
-          >
-            <Package className="w-4 h-4" />
-            <span>Clientes Sobre Pedido</span>
-            <span
-              className={`px-2 py-0.5 rounded-full text-xs ${
-                subTab === 'sobre_pedido' ? 'bg-amber-700 text-white' : 'bg-amber-100 text-amber-800'
+          <>
+            <button
+              type="button"
+              onClick={() => setSubTab('sobre_pedido')}
+              className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-bold transition-all ${
+                subTab === 'sobre_pedido'
+                  ? 'bg-amber-600 text-white shadow-sm'
+                  : 'bg-white border border-amber-200 text-amber-800 hover:bg-amber-50'
               }`}
             >
-              {onDemandClients.length}
-            </span>
-          </button>
+              <Package className="w-4 h-4" />
+              <span>Clientes Sobre Pedido</span>
+              <span
+                className={`px-2 py-0.5 rounded-full text-xs ${
+                  subTab === 'sobre_pedido' ? 'bg-amber-700 text-white' : 'bg-amber-100 text-amber-800'
+                }`}
+              >
+                {onDemandClients.length}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setSubTab('por_registrar')}
+              className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-bold transition-all ${
+                subTab === 'por_registrar'
+                  ? 'bg-rose-600 text-white shadow-sm'
+                  : pendingUnregisteredReports.length > 0
+                  ? 'bg-rose-50 border border-rose-300 text-rose-800 hover:bg-rose-100'
+                  : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              <MapPinned className="w-4 h-4" />
+              <span>Por Registrar en Odoo</span>
+              <span
+                className={`px-2 py-0.5 rounded-full text-xs font-black ${
+                  subTab === 'por_registrar'
+                    ? 'bg-rose-800 text-white'
+                    : pendingUnregisteredReports.length > 0
+                    ? 'bg-rose-600 text-white'
+                    : 'bg-slate-100 text-slate-600'
+                }`}
+              >
+                {pendingUnregisteredReports.length}
+              </span>
+            </button>
+          </>
         )}
       </div>
 
@@ -1358,6 +1480,185 @@ export default function CustomerServiceView({
                 })
               )}
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* ============================================================== */}
+      {/* TAB 4: CLIENTES NO REGISTRADOS (REPORTES CON GPS PARA ODOO)    */}
+      {/* ============================================================== */}
+      {subTab === 'por_registrar' && isSupervisorOrManagement && (
+        <div className="bg-white rounded-3xl border border-slate-200 shadow-sm overflow-hidden">
+          <div className="p-4 sm:p-5 bg-rose-50/70 border-b border-rose-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h3 className="text-base font-black text-rose-950 flex items-center gap-2">
+                <MapPinned className="w-5 h-5 text-rose-600" />
+                Reportes de Clientes No Registrados (Para Alta en Odoo)
+              </h3>
+              <p className="text-xs text-rose-800/90 mt-0.5">
+                Enviados por los ruteros desde el botón <b>Cliente sin Programación</b> con sus coordenadas GPS exactas (también respaldados en la hoja <b>Clientes_No_Registrados</b> de Google Sheets).
+              </p>
+            </div>
+            <div className="flex items-center gap-1.5 bg-white p-1 rounded-xl border border-rose-200 shrink-0">
+              <button
+                type="button"
+                onClick={() => setUnregFilter('PENDIENTE')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold ${
+                  unregFilter === 'PENDIENTE' ? 'bg-rose-600 text-white' : 'text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                Pendientes ({pendingUnregisteredReports.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setUnregFilter('ALL')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold ${
+                  unregFilter === 'ALL' ? 'bg-slate-800 text-white' : 'text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                Todos ({allUnregisteredReports.length})
+              </button>
+            </div>
+          </div>
+
+          <div className="divide-y divide-slate-100">
+            {visibleUnregisteredReports.length === 0 ? (
+              <div className="p-10 text-center text-slate-400 text-sm space-y-1">
+                <CheckCircle2 className="w-8 h-8 mx-auto text-emerald-500 opacity-70" />
+                <p className="font-bold text-slate-600">
+                  {unregFilter === 'PENDIENTE'
+                    ? 'No hay clientes pendientes por registrar en Odoo.'
+                    : 'Aún no se han recibido reportes de clientes no registrados.'}
+                </p>
+              </div>
+            ) : (
+              visibleUnregisteredReports.map((rep) => {
+                const isPend = rep.status === 'PENDIENTE';
+                const mapsUrl = `https://www.google.com/maps?q=${rep.lat},${rep.lng}`;
+                return (
+                  <div
+                    key={rep.id}
+                    className="p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 hover:bg-slate-50/70"
+                  >
+                    <div className="space-y-1.5 min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-sm font-black text-slate-900">{rep.clientName}</span>
+                        <span
+                          className={`text-[10px] font-black uppercase px-2 py-0.5 rounded-full ${
+                            rep.status === 'PENDIENTE'
+                              ? 'bg-rose-100 text-rose-800 border border-rose-200'
+                              : rep.status === 'REGISTRADO_ODOO'
+                              ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                              : 'bg-slate-100 text-slate-600 border border-slate-200'
+                          }`}
+                        >
+                          {rep.status === 'REGISTRADO_ODOO' ? 'Registrado en Odoo' : rep.status}
+                        </span>
+                        <span className="text-[11px] font-bold text-blue-700 bg-blue-50 px-2 py-0.5 rounded-md border border-blue-200">
+                          {rep.routeName} · {rep.day}
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600">
+                        {rep.phone && (
+                          <span className="flex items-center gap-1 font-semibold">
+                            <Phone className="w-3.5 h-3.5 text-slate-400" /> {rep.phone}
+                          </span>
+                        )}
+                        {(rep.addressReference || rep.city) && (
+                          <span className="flex items-center gap-1">
+                            <MapPin className="w-3.5 h-3.5 text-slate-400" />
+                            {[rep.addressReference, rep.city].filter(Boolean).join(' · ')}
+                          </span>
+                        )}
+                      </div>
+
+                      {/* Coordenadas GPS destacadas */}
+                      <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                        <span className="font-mono text-xs font-black bg-indigo-50 text-indigo-900 border border-indigo-200 px-2.5 py-1 rounded-lg">
+                          GPS: {rep.lat}, {rep.lng}
+                          {rep.gpsAccuracy ? ` (±${rep.gpsAccuracy}m)` : ''}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleCopyCoords(rep.id, rep.lat, rep.lng)}
+                          className="px-2.5 py-1 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-xs font-bold text-slate-700 inline-flex items-center gap-1"
+                        >
+                          {copiedReportId === rep.id ? (
+                            <>
+                              <Check className="w-3.5 h-3.5 text-emerald-600" /> Copiado
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3.5 h-3.5" /> Copiar Coords
+                            </>
+                          )}
+                        </button>
+                        <a
+                          href={mapsUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="px-2.5 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 border border-blue-200 text-xs font-bold text-blue-700 inline-flex items-center gap-1"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" /> Abrir Google Maps
+                        </a>
+                      </div>
+
+                      {rep.notes && (
+                        <p className="text-xs text-slate-800 bg-amber-50 border border-amber-200/80 rounded-xl px-3 py-1.5">
+                          <b>Nota del rutero:</b> {rep.notes}
+                        </p>
+                      )}
+
+                      <p className="text-[11px] text-slate-400">
+                        Reportado por <b className="text-slate-600">{rep.reportedBy}</b> ·{' '}
+                        {new Date(rep.reportedAt).toLocaleString('es-MX', {
+                          day: '2-digit',
+                          month: 'short',
+                          year: 'numeric',
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}
+                        {rep.resolvedBy ? ` · Actualizado por ${rep.resolvedBy}` : ''}
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      {isPend ? (
+                        <>
+                          <button
+                            type="button"
+                            disabled={updatingReportId === rep.id}
+                            onClick={() => handleUpdateUnregisteredStatus(rep.id, 'REGISTRADO_ODOO')}
+                            className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-black flex items-center gap-1.5 shadow-2xs"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <span>Marcar Registrado en Odoo</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={updatingReportId === rep.id}
+                            onClick={() => handleUpdateUnregisteredStatus(rep.id, 'DESCARTADO')}
+                            className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-50 text-slate-600 text-xs font-bold"
+                          >
+                            Descartar
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={updatingReportId === rep.id}
+                          onClick={() => handleUpdateUnregisteredStatus(rep.id, 'PENDIENTE')}
+                          className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold flex items-center gap-1"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" /> Reabrir
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })
+            )}
           </div>
         </div>
       )}

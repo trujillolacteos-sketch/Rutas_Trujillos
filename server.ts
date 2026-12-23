@@ -188,6 +188,7 @@ import {
   suggestRoutesForClient,
   insertVisitOptimallyInState,
   refreshRouteGeometryBestEffort,
+  appendUnregisteredClientReportToSheet,
   VALID_DAYS
 } from './server/customerServiceService.ts';
 
@@ -805,6 +806,7 @@ export async function triggerWeeklyAutomatedSync(options: { preserveExplicitRout
         settings: existingState.settings || { closeTime: "18:00" },
         users: existingState.users || [],
         trackingLogs: existingState.trackingLogs || [],
+        unregisteredClientReports: existingState.unregisteredClientReports || [],
         lastWeekReset: existingState.lastWeekReset || getMexicoCurrentWeekStartStr(),
         lastSync: new Date().toISOString(),
         stateVersion: Date.now()
@@ -1215,7 +1217,8 @@ async function startServer() {
         clientOverrides: state.clientOverrides || {},
         zoneOverrides: state.zoneOverrides || {},
         visits: state.visits || [],
-        trackingLogs: state.trackingLogs || []
+        trackingLogs: state.trackingLogs || [],
+        unregisteredClientReports: state.unregisteredClientReports || []
       });
     } else {
       const deltaVisits = (state.visits || []).filter((v: any) => v.updatedAt && v.updatedAt >= since);
@@ -2113,6 +2116,296 @@ async function startServer() {
       });
     } catch (err: any) {
       res.status(500).json({ error: err.message || 'Error actualizando modalidad Sobre Pedido' });
+    }
+  });
+
+  // ==========================================
+  // VISITA DE URGENCIA SIN PROGRAMACIÓN & REPORTE DE CLIENTE NO REGISTRADO (DESDE MAPA PLANIFICADOR)
+  // ==========================================
+  app.post('/api/planner/unscheduled-visit', async (req, res) => {
+    try {
+      const actor = await resolveRouteActor(req);
+      const state = loadState();
+      if (!canAccessCustomerService(actor.role)) {
+        return res.status(403).json({ error: 'Sin permisos para registrar visitas fuera de programación.' });
+      }
+
+      const clientId = parseInt(String(req.body?.clientId || ''), 10);
+      const routeId = parseInt(String(req.body?.routeId || ''), 10);
+      const day = String(req.body?.day || '').trim();
+      const notes = String(req.body?.notes || '').trim().slice(0, 400);
+      const markAsVisited = req.body?.markAsVisited === true;
+      const gpsLat = Number(req.body?.lat || 0);
+      const gpsLng = Number(req.body?.lng || 0);
+
+      if (!clientId || !routeId || !VALID_DAYS.includes(day as any)) {
+        return res.status(400).json({ error: 'Cliente, ruta y día válidos son requeridos.' });
+      }
+
+      const client = (state.clients || []).find((c) => c.id === clientId);
+      if (!client) {
+        return res.status(404).json({ error: 'Cliente no encontrado en el catálogo.' });
+      }
+      const route = (state.routes || []).find((r) => r.id === routeId);
+      if (!route) {
+        return res.status(404).json({ error: 'Ruta no encontrada.' });
+      }
+
+      if (!Array.isArray(state.visits)) state.visits = [];
+      const nowMs = Date.now();
+      const nowIso = new Date().toISOString();
+      const isOnDemandClient = Boolean(state.clientOverrides?.[clientId]?.onDemand ?? client.onDemand);
+
+      // Si ya está PENDIENTE en esta misma ruta y día, promoverlo a siguiente parada urgente
+      const existingIdx = state.visits.findIndex(
+        (v: any) => v.clientId === clientId && v.routeId === routeId && v.day === day && v.status === 'PENDIENTE'
+      );
+
+      let savedVisit: any;
+      if (existingIdx >= 0) {
+        const existing = state.visits[existingIdx];
+        savedVisit = {
+          ...existing,
+          isExtra: true,
+          isUrgency: true,
+          extraSource: 'urgencia_mapa',
+          orderMethod: 'urgencia',
+          extraNotes: notes || existing.extraNotes || 'Visita de urgencia fuera de programación',
+          isOnDemandClient,
+          addedBy: actor.username,
+          addedByRole: actor.role,
+          addedAt: nowIso,
+          status: markAsVisited ? 'SURTIDO' : 'PENDIENTE',
+          updatedAt: nowMs
+        };
+        state.visits.splice(existingIdx, 1);
+        if (!markAsVisited) {
+          const firstPendingIdx = state.visits.findIndex(
+            (v: any) => v.routeId === routeId && v.day === day && v.status === 'PENDIENTE'
+          );
+          if (firstPendingIdx >= 0) state.visits.splice(firstPendingIdx, 0, savedVisit);
+          else state.visits.push(savedVisit);
+        } else {
+          state.visits.push(savedVisit);
+        }
+      } else {
+        savedVisit = {
+          id: `v-urg-${clientId}-${day}-${nowMs}-${Math.random().toString(36).slice(2, 6)}`,
+          clientId: client.id,
+          clientName: client.name,
+          lat: Number(client.lat || gpsLat || 0),
+          lng: Number(client.lng || gpsLng || 0),
+          routeId: route.id,
+          routeName: route.name,
+          day,
+          status: markAsVisited ? 'SURTIDO' : 'PENDIENTE',
+          updatedAt: nowMs,
+          isExtra: true,
+          isUrgency: true,
+          extraSource: 'urgencia_mapa',
+          orderMethod: 'urgencia',
+          extraNotes: notes || 'Visita de urgencia sin programación',
+          isOnDemandClient,
+          addedBy: actor.username,
+          addedByRole: actor.role,
+          addedAt: nowIso
+        };
+
+        if (!markAsVisited) {
+          // Insertar al inicio de las paradas PENDIENTES de esta ruta/día para atenderla de inmediato
+          const firstPendingIdx = state.visits.findIndex(
+            (v: any) => v.routeId === routeId && v.day === day && v.status === 'PENDIENTE'
+          );
+          if (firstPendingIdx >= 0) state.visits.splice(firstPendingIdx, 0, savedVisit);
+          else state.visits.push(savedVisit);
+        } else {
+          state.visits.push(savedVisit);
+        }
+      }
+
+      if (gpsLat && gpsLng) {
+        if (!Array.isArray(state.trackingLogs)) state.trackingLogs = [];
+        state.trackingLogs.push({
+          id: `trk-urg-${nowMs}`,
+          routeId: route.id,
+          timestamp: nowIso,
+          lat: gpsLat,
+          lng: gpsLng,
+          type: 'parada',
+          clientId: client.id,
+          clientName: client.name,
+          notes: `Visita sin programación (Urgencia): ${client.name}${notes ? ' · ' + notes : ''}`
+        });
+      }
+
+      saveState(state);
+
+      res.json({
+        success: true,
+        visit: savedVisit,
+        visits: state.visits,
+        stateVersion: state.stateVersion,
+        message: markAsVisited
+          ? `✅ Visita de urgencia registrada para ${client.name}.`
+          : `⚡ ${client.name} agregado como siguiente parada urgente en ${route.name}.`
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: err.message || 'Error al registrar visita de urgencia' });
+    }
+  });
+
+  app.post('/api/planner/unregistered-client-report', async (req, res) => {
+    try {
+      const actor = await resolveRouteActor(req);
+      const state = loadState();
+      if (!canAccessCustomerService(actor.role)) {
+        return res.status(403).json({ error: 'Sin permisos para reportar clientes no registrados.' });
+      }
+
+      const clientName = String(req.body?.clientName || '').trim().slice(0, 140);
+      const phone = String(req.body?.phone || '').trim().slice(0, 40);
+      const addressReference = String(req.body?.addressReference || '').trim().slice(0, 220);
+      const city = String(req.body?.city || '').trim().slice(0, 80);
+      const notes = String(req.body?.notes || '').trim().slice(0, 400);
+      const routeId = parseInt(String(req.body?.routeId || ''), 10);
+      const day = String(req.body?.day || '').trim();
+      const lat = Number(req.body?.lat);
+      const lng = Number(req.body?.lng);
+      const gpsAccuracy = req.body?.gpsAccuracy !== undefined && req.body?.gpsAccuracy !== null
+        ? Number(req.body.gpsAccuracy)
+        : null;
+      const registerVisitNow = req.body?.registerVisitNow !== false;
+
+      if (!clientName) {
+        return res.status(400).json({ error: 'Captura el nombre del cliente o negocio.' });
+      }
+      if (!Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0)) {
+        return res.status(400).json({ error: 'Se requieren coordenadas GPS válidas para reportar un cliente no registrado.' });
+      }
+
+      const route = (state.routes || []).find((r) => r.id === routeId) || (state.routes || [])[0];
+      const nowMs = Date.now();
+      const nowIso = new Date().toISOString();
+
+      const report = {
+        id: `unreg_${nowMs}_${Math.random().toString(36).slice(2, 6)}`,
+        reportedAt: nowIso,
+        routeId: route?.id || routeId || 0,
+        routeName: route?.name || actor.username || 'Ruta',
+        day: VALID_DAYS.includes(day as any) ? day : 'Lunes',
+        reportedBy: actor.username || route?.name || 'Rutero',
+        clientName,
+        phone: phone || undefined,
+        addressReference: addressReference || undefined,
+        city: city || undefined,
+        notes: notes || undefined,
+        lat: Number(lat.toFixed(6)),
+        lng: Number(lng.toFixed(6)),
+        gpsAccuracy: gpsAccuracy !== null && Number.isFinite(gpsAccuracy) ? Math.round(gpsAccuracy) : null,
+        status: 'PENDIENTE' as const
+      };
+
+      if (!Array.isArray(state.unregisteredClientReports)) {
+        state.unregisteredClientReports = [];
+      }
+      state.unregisteredClientReports.unshift(report);
+
+      let visit: any = null;
+      if (registerVisitNow && route) {
+        if (!Array.isArray(state.visits)) state.visits = [];
+        visit = {
+          id: `v-unreg-${nowMs}-${Math.random().toString(36).slice(2, 6)}`,
+          clientId: -(nowMs % 100000000),
+          clientName: `${clientName} (No registrado)`,
+          lat: report.lat,
+          lng: report.lng,
+          routeId: route.id,
+          routeName: route.name,
+          day: report.day,
+          status: 'VISITADO',
+          updatedAt: nowMs,
+          isExtra: true,
+          isUrgency: true,
+          extraSource: 'cliente_no_registrado',
+          orderMethod: 'urgencia',
+          extraNotes: [addressReference, notes].filter(Boolean).join(' · ') || 'Cliente nuevo reportado con GPS para alta en Odoo',
+          addedBy: report.reportedBy,
+          addedByRole: actor.role,
+          addedAt: nowIso,
+          unregisteredReportId: report.id
+        };
+        state.visits.push(visit);
+      }
+
+      if (!Array.isArray(state.trackingLogs)) state.trackingLogs = [];
+      state.trackingLogs.push({
+        id: `trk-unreg-${nowMs}`,
+        routeId: report.routeId,
+        timestamp: nowIso,
+        lat: report.lat,
+        lng: report.lng,
+        type: 'parada',
+        clientName: `${clientName} (No registrado)`,
+        notes: `Reporte cliente no registrado: ${clientName} (${report.lat}, ${report.lng})${notes ? ' · ' + notes : ''}`
+      });
+
+      saveState(state);
+
+      // Respaldo asíncrono en Google Sheets (pestaña Clientes_No_Registrados)
+      appendUnregisteredClientReportToSheet(report).catch(() => {});
+
+      res.json({
+        success: true,
+        report,
+        visit,
+        unregisteredClientReports: state.unregisteredClientReports,
+        visits: state.visits,
+        stateVersion: state.stateVersion,
+        message: `✅ Reporte de "${clientName}" enviado a Gerencia y Administración con coordenadas (${report.lat}, ${report.lng}) para alta en Odoo.`
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: err.message || 'Error al enviar reporte de cliente no registrado' });
+    }
+  });
+
+  app.patch('/api/customer-service/unregistered-reports/:reportId', async (req, res) => {
+    try {
+      const actor = await resolveRouteActor(req);
+      if (!canManageOnDemandClients(actor.role)) {
+        return res.status(403).json({
+          error: 'Solo Supervisor, Gerencia o Administración pueden actualizar el estatus de clientes por registrar.'
+        });
+      }
+
+      const { reportId } = req.params;
+      const nextStatus = String(req.body?.status || '').trim().toUpperCase();
+      if (!['PENDIENTE', 'REGISTRADO_ODOO', 'DESCARTADO'].includes(nextStatus)) {
+        return res.status(400).json({ error: 'Estatus inválido.' });
+      }
+
+      const state = loadState();
+      const report = (state.unregisteredClientReports || []).find((r: any) => r.id === reportId);
+      if (!report) {
+        return res.status(404).json({ error: 'Reporte no encontrado.' });
+      }
+
+      report.status = nextStatus as any;
+      report.resolvedBy = actor.username;
+      report.resolvedAt = new Date().toISOString();
+      if (req.body?.resolutionNotes !== undefined) {
+        report.resolutionNotes = String(req.body.resolutionNotes || '').trim().slice(0, 300);
+      }
+
+      saveState(state);
+
+      res.json({
+        success: true,
+        report,
+        unregisteredClientReports: state.unregisteredClientReports,
+        stateVersion: state.stateVersion
+      });
+    } catch (err: any) {
+      res.status(500).json({ error: err.message || 'Error al actualizar reporte' });
     }
   });
 
