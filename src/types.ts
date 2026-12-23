@@ -3,6 +3,7 @@ export interface RouteConfig {
   name: string;
   isDelivery?: boolean;
   isAuthorized?: boolean;
+  activeDays?: string[];
 }
 
 export interface SyncLog {

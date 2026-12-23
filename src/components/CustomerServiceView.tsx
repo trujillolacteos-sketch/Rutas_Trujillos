@@ -1242,11 +1242,14 @@ export default function CustomerServiceView({
                             onChange={(e) => setReassignRouteId(Number(e.target.value))}
                             className="bg-white border border-slate-300 rounded-lg px-2 py-1 text-xs font-bold"
                           >
-                            {activeRoutes.map((r) => (
-                              <option key={r.id} value={r.id}>
-                                {r.name}
-                              </option>
-                            ))}
+                            {activeRoutes.map((r) => {
+                              const isInactiveDay = Array.isArray(r.activeDays) && !r.activeDays.includes(reassignDay);
+                              return (
+                                <option key={r.id} value={r.id} disabled={isInactiveDay}>
+                                  {isInactiveDay ? `${r.name} (Inactiva el ${reassignDay})` : r.name}
+                                </option>
+                              );
+                            })}
                           </select>
                           <select
                             value={reassignDay}

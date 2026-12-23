@@ -1,6 +1,22 @@
 import React, { useState } from "react";
 import { apiFetch } from '../lib/api';
-import { AppState, SyncLog } from "../types";
+import { AppState, RouteConfig, SyncLog } from "../types";
+
+const ROUTE_DAYS: { name: string; short: string }[] = [
+  { name: "Lunes", short: "Lun" },
+  { name: "Martes", short: "Mar" },
+  { name: "Miércoles", short: "Mié" },
+  { name: "Jueves", short: "Jue" },
+  { name: "Viernes", short: "Vie" },
+  { name: "Sábado", short: "Sáb" },
+];
+const ALL_ROUTE_DAY_NAMES = ROUTE_DAYS.map((d) => d.name);
+
+function getEffectiveActiveDays(route: RouteConfig): string[] {
+  if (!Array.isArray(route.activeDays)) return [...ALL_ROUTE_DAY_NAMES];
+  const validSet = new Set(route.activeDays);
+  return ALL_ROUTE_DAY_NAMES.filter((d) => validSet.has(d));
+}
 import {
   Database,
   RefreshCw,
@@ -283,6 +299,89 @@ export default function SettingsView({
     }
   };
 
+  const updateRouteActiveDays = async (id: number, nextDays: string[], actionDesc: string) => {
+    const route = state.routes.find((r) => r.id === id);
+    if (!route) return;
+
+    const lockKey = `${id}-activeDays`;
+    if (togglingRouteKey === lockKey) return;
+    setTogglingRouteKey(lockKey);
+
+    const prevDays = route.activeDays;
+    const orderedNextDays = ALL_ROUTE_DAY_NAMES.filter((d) => nextDays.includes(d));
+    const optimisticVersion = Date.now();
+
+    setState((prev: AppState) => {
+      const updated = {
+        ...prev,
+        stateVersion: Math.max(prev.stateVersion || 0, optimisticVersion),
+        routes: prev.routes.map((r) =>
+          r.id === id ? { ...r, activeDays: orderedNextDays } : r,
+        ),
+      };
+      try { localStorage.setItem('offline_state', JSON.stringify(updated)); } catch {}
+      return updated;
+    });
+
+    try {
+      const res = await apiFetch(`/api/routes/${id}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ activeDays: orderedNextDays }),
+      });
+      if (res.ok) {
+        const data = await res.json().catch(() => ({}));
+        setState((prev: AppState) => {
+          const nextRoutes = Array.isArray(data.routes)
+            ? data.routes
+            : prev.routes.map((r) => (r.id === id ? { ...r, activeDays: orderedNextDays } : r));
+          const updated = {
+            ...prev,
+            stateVersion: Math.max(prev.stateVersion || 0, data.stateVersion || Date.now()),
+            routes: nextRoutes,
+          };
+          try { localStorage.setItem('offline_state', JSON.stringify(updated)); } catch {}
+          return updated;
+        });
+        setRouteSavedMsg(`✅ Ruta "${route.name}": ${actionDesc} guardado permanentemente en Google Sheets. Pulsa "Guardar y Recalcular Rutas" para redistribuir las visitas en el mapa.`);
+      } else {
+        setState((prev: AppState) => ({
+          ...prev,
+          routes: prev.routes.map((r) =>
+            r.id === id ? { ...r, activeDays: prevDays } : r,
+          ),
+        }));
+        setRouteSavedMsg("Error al guardar los días activos de la ruta en el servidor.");
+      }
+    } catch (e: any) {
+      if (e && e.message !== "Failed to fetch") console.error(e);
+      setState((prev: AppState) => ({
+        ...prev,
+        routes: prev.routes.map((r) =>
+          r.id === id ? { ...r, activeDays: prevDays } : r,
+        ),
+      }));
+      setRouteSavedMsg("Error al guardar: " + e.message);
+    } finally {
+      setTogglingRouteKey(null);
+    }
+  };
+
+  const toggleRouteDay = (id: number, dayName: string) => {
+    const route = state.routes.find((r) => r.id === id);
+    if (!route) return;
+    const current = getEffectiveActiveDays(route);
+    const isCurrentlyActive = current.includes(dayName);
+    const nextDays = isCurrentlyActive
+      ? current.filter((d) => d !== dayName)
+      : [...current, dayName];
+    updateRouteActiveDays(
+      id,
+      nextDays,
+      `${dayName} marcado como ${isCurrentlyActive ? "Inactivo" : "Activo"}`,
+    );
+  };
+
   const handleSaveAndRecalculateRoutes = async () => {
     setSyncingRoutes(true);
     setRouteSavedMsg("Guardando rutas y recalculando plan de visitas...");
@@ -314,7 +413,7 @@ export default function SettingsView({
   };
 
   return (
-    <div className="space-y-6 max-w-3xl pb-10">
+    <div className="space-y-6 max-w-5xl pb-10">
       <header>
         <h2 className="text-2xl font-bold text-slate-900 tracking-tight">
           Ajustes del Sistema
@@ -332,74 +431,152 @@ export default function SettingsView({
           </h3>
           <p className="text-sm text-slate-500 mb-4">
             Autoriza los nuevos POS creados en Odoo para evitar que entren
-            automáticamente en el sistema. Desactiva "Es de Reparto" para los
-            POS que no requieran planificación de rutas (ej: sucursales
-            físicas).
+            automáticamente en el sistema, desactiva "Es de Reparto" para
+            sucursales físicas y define qué días de la semana (Lun–Sáb) está
+            <b> activa</b> o <b>inactiva</b> cada ruta.
           </p>
 
           <div className="overflow-x-auto border border-slate-200 rounded-xl">
             <table className="w-full text-left border-collapse text-sm">
               <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
                 <tr>
-                  <th className="px-4 py-3 font-semibold">POS (Ruta)</th>
-                  <th className="px-4 py-3 font-semibold text-center">
+                  <th className="px-4 py-3 font-semibold whitespace-nowrap">POS (Ruta)</th>
+                  <th className="px-3 py-3 font-semibold text-center whitespace-nowrap">
                     Autorizado
                   </th>
-                  <th className="px-4 py-3 font-semibold text-center">
+                  <th className="px-3 py-3 font-semibold text-center whitespace-nowrap">
                     Es de Reparto
+                  </th>
+                  <th className="px-4 py-3 font-semibold">
+                    <span>Días Activos / Inactivos</span>
+                    <span className="ml-2 text-[11px] font-normal text-slate-400">
+                      (Verde = Activo · Rojo = Inactivo)
+                    </span>
                   </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {state.routes.map((route) => (
-                  <tr
-                    key={route.id}
-                    className={!route.isAuthorized ? "bg-rose-50/30" : ""}
-                  >
-                    <td className="px-4 py-3 font-medium text-slate-800">
-                      {route.name}
-                    </td>
-                    <td className="px-4 py-3 text-center">
-                      <button
-                        disabled={togglingRouteKey === `${route.id}-isAuthorized`}
-                        onClick={() =>
-                          toggleRouteStatus(route.id, "isAuthorized")
-                        }
-                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors disabled:opacity-60 ${
-                          route.isAuthorized
-                            ? "bg-emerald-100 text-emerald-700 hover:bg-emerald-200"
-                            : "bg-rose-100 text-rose-700 hover:bg-rose-200"
-                        }`}
-                      >
-                        {route.isAuthorized ? (
-                          <ShieldCheck className="w-4 h-4" />
-                        ) : (
-                          <ShieldAlert className="w-4 h-4" />
-                        )}
-                        {route.isAuthorized ? "Sí" : "No"}
-                      </button>
-                    </td>
-                    <td className="px-4 py-3 text-center">
-                      <button
-                        disabled={togglingRouteKey === `${route.id}-isDelivery`}
-                        onClick={() =>
-                          toggleRouteStatus(route.id, "isDelivery")
-                        }
-                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors disabled:opacity-60 ${
-                          route.isDelivery
-                            ? "bg-blue-100 text-blue-700 hover:bg-blue-200"
-                            : "bg-slate-100 text-slate-600 hover:bg-slate-200"
-                        }`}
-                      >
-                        {route.isDelivery ? "Sí" : "No"}
-                      </button>
-                    </td>
-                  </tr>
-                ))}
+                {state.routes.map((route) => {
+                  const effectiveDays = getEffectiveActiveDays(route);
+                  const inactiveDays = ROUTE_DAYS.filter((d) => !effectiveDays.includes(d.name));
+                  const isRouteEnabled = Boolean(route.isAuthorized && route.isDelivery);
+                  const isBusyDays = togglingRouteKey === `${route.id}-activeDays`;
+
+                  return (
+                    <tr
+                      key={route.id}
+                      className={!route.isAuthorized ? "bg-rose-50/30" : ""}
+                    >
+                      <td className="px-4 py-3 font-medium text-slate-800 whitespace-nowrap">
+                        {route.name}
+                      </td>
+                      <td className="px-3 py-3 text-center">
+                        <button
+                          disabled={togglingRouteKey === `${route.id}-isAuthorized`}
+                          onClick={() =>
+                            toggleRouteStatus(route.id, "isAuthorized")
+                          }
+                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors disabled:opacity-60 ${
+                            route.isAuthorized
+                              ? "bg-emerald-100 text-emerald-700 hover:bg-emerald-200"
+                              : "bg-rose-100 text-rose-700 hover:bg-rose-200"
+                          }`}
+                        >
+                          {route.isAuthorized ? (
+                            <ShieldCheck className="w-4 h-4" />
+                          ) : (
+                            <ShieldAlert className="w-4 h-4" />
+                          )}
+                          {route.isAuthorized ? "Sí" : "No"}
+                        </button>
+                      </td>
+                      <td className="px-3 py-3 text-center">
+                        <button
+                          disabled={togglingRouteKey === `${route.id}-isDelivery`}
+                          onClick={() =>
+                            toggleRouteStatus(route.id, "isDelivery")
+                          }
+                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors disabled:opacity-60 ${
+                            route.isDelivery
+                              ? "bg-blue-100 text-blue-700 hover:bg-blue-200"
+                              : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                          }`}
+                        >
+                          {route.isDelivery ? "Sí" : "No"}
+                        </button>
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className={`space-y-1.5 ${!isRouteEnabled ? "opacity-55" : ""}`}>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {ROUTE_DAYS.map((day) => {
+                              const isDayActive = effectiveDays.includes(day.name);
+                              return (
+                                <button
+                                  key={day.name}
+                                  type="button"
+                                  disabled={isBusyDays}
+                                  onClick={() => toggleRouteDay(route.id, day.name)}
+                                  title={
+                                    isDayActive
+                                      ? `${route.name}: Activa el ${day.name} (clic para marcar inactivo)`
+                                      : `${route.name}: Inactiva el ${day.name} (clic para activar)`
+                                  }
+                                  className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition-all disabled:opacity-60 ${
+                                    isDayActive
+                                      ? "bg-emerald-100 text-emerald-800 border-emerald-200 hover:bg-emerald-200"
+                                      : "bg-rose-50 text-rose-600 border-rose-200 hover:bg-rose-100 line-through"
+                                  }`}
+                                >
+                                  {day.short}
+                                </button>
+                              );
+                            })}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                            {!isRouteEnabled ? (
+                              <span className="text-slate-400 font-medium">
+                                Ruta deshabilitada ({effectiveDays.length}/6 días configurados)
+                              </span>
+                            ) : inactiveDays.length === 0 ? (
+                              <span className="text-emerald-700 font-medium">
+                                Activa toda la semana (6/6 días)
+                              </span>
+                            ) : effectiveDays.length === 0 ? (
+                              <span className="text-rose-700 font-semibold">
+                                Sin días activos (0/6) — no se programarán visitas
+                              </span>
+                            ) : (
+                              <span className="text-amber-700 font-medium">
+                                {effectiveDays.length}/6 activos · Inactivos:{" "}
+                                <b>{inactiveDays.map((d) => d.short).join(", ")}</b>
+                              </span>
+                            )}
+                            {inactiveDays.length > 0 && (
+                              <button
+                                type="button"
+                                disabled={isBusyDays}
+                                onClick={() =>
+                                  updateRouteActiveDays(
+                                    route.id,
+                                    ALL_ROUTE_DAY_NAMES,
+                                    "todos los días (Lun–Sáb) activados",
+                                  )
+                                }
+                                className="text-[11px] font-bold text-blue-600 hover:text-blue-800 underline disabled:opacity-50"
+                              >
+                                Activar todos
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
                 {state.routes.length === 0 && (
                   <tr>
                     <td
-                      colSpan={3}
+                      colSpan={4}
                       className="px-4 py-6 text-center text-slate-500"
                     >
                       No hay rutas sincronizadas aún.
@@ -415,10 +592,10 @@ export default function SettingsView({
               <div>
                 <p className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
                   <Info className="w-4 h-4 text-blue-600 shrink-0" />
-                  ¿Cómo se guardan y aplican los cambios de rutas?
+                  ¿Cómo se guardan y aplican los cambios de rutas y días?
                 </p>
                 <p className="text-xs text-slate-500 mt-1 leading-relaxed">
-                  Al pulsar los botones <b>Sí / No</b>, el estado se guarda automáticamente en la base de datos. Para que las visitas del mapa y planificador se redistribuyan de inmediato excluyendo las rutas deshabilitadas, pulsa el botón:
+                  Al pulsar los botones <b>Sí / No</b> o cada <b>día de la semana</b>, el criterio se guarda automáticamente en la base de datos y en Google Sheets (se respeta también en el cálculo automático del domingo). Para redistribuir las visitas del mapa de inmediato, pulsa:
                 </p>
               </div>
               <button

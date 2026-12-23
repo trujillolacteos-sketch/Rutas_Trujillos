@@ -76,7 +76,7 @@ export async function generateMasterPlan(
   disabledZones: string[] = [],
   existingVisits: any[] = [],
   zoneOverrides: Record<string, any> = {},
-  authoritativeRouteStatuses: Record<string, { isAuthorized: boolean; isDelivery: boolean }> | null = null
+  authoritativeRouteStatuses: Record<string, { isAuthorized: boolean; isDelivery: boolean; activeDays?: string[] }> | null = null
 ) {
   const logs = [];
   const addLog = (type, message) => {
@@ -96,6 +96,11 @@ export async function generateMasterPlan(
   addLog("success", `Datos descargados: ${rawClients.length} clientes, ${rawRoutes.length} rutas, ${rawSales.length} ventas recientes.`);
   const hasAuthStatuses = !!(authoritativeRouteStatuses && Object.keys(authoritativeRouteStatuses).length > 0);
   const hasKnownConfig = existingRoutes.length > 0 || hasAuthStatuses;
+  const normalizeRouteDays = (raw: any): string[] | undefined => {
+    if (!Array.isArray(raw)) return undefined;
+    const set = new Set(raw.filter((d: any) => DAYS.includes(String(d))));
+    return DAYS.filter((d) => set.has(d));
+  };
   const routes = rawRoutes.map((r) => {
     const rIdStr = String(r.id);
     const rNameLower = String(r.name || '').trim().toLowerCase();
@@ -116,18 +121,32 @@ export async function generateMasterPlan(
       : existing && existing.isAuthorized !== undefined
       ? Boolean(existing.isAuthorized)
       : !hasKnownConfig;
+    const sheetDays = sheetSt && sheetSt.activeDays !== undefined ? normalizeRouteDays(sheetSt.activeDays) : undefined;
+    const existingDays = existing && existing.activeDays !== undefined ? normalizeRouteDays(existing.activeDays) : undefined;
+    const activeDays = sheetDays !== undefined
+      ? sheetDays
+      : existingDays !== undefined
+      ? existingDays
+      : [...DAYS];
     return {
       id: r.id,
       name: r.name,
       isDelivery,
-      isAuthorized
+      isAuthorized,
+      activeDays
     };
   });
-  const activeRouteNames = routes.filter((r) => r.isDelivery && r.isAuthorized).map((r) => r.name);
-  const excludedRouteNames = routes.filter((r) => !r.isDelivery || !r.isAuthorized).map((r) => r.name);
+  const activeRouteNames = routes.filter((r) => r.isDelivery && r.isAuthorized && r.activeDays.length > 0).map((r) => r.name);
+  const excludedRouteNames = routes.filter((r) => !r.isDelivery || !r.isAuthorized || r.activeDays.length === 0).map((r) => r.name);
+  const routesWithInactiveDays = routes
+    .filter((r) => r.isDelivery && r.isAuthorized && r.activeDays.length > 0 && r.activeDays.length < DAYS.length)
+    .map((r) => {
+      const inactive = DAYS.filter((d) => !r.activeDays.includes(d));
+      return `${r.name} (inactiva: ${inactive.join(', ')})`;
+    });
   addLog(
     "info",
-    `Ajustes de rutas aplicados — Activas de reparto (${activeRouteNames.length}): ${activeRouteNames.join(', ') || 'Ninguna'} | Excluidas (${excludedRouteNames.length}): ${excludedRouteNames.join(', ') || 'Ninguna'}`
+    `Ajustes de rutas aplicados — Activas de reparto (${activeRouteNames.length}): ${activeRouteNames.join(', ') || 'Ninguna'} | Excluidas (${excludedRouteNames.length}): ${excludedRouteNames.join(', ') || 'Ninguna'}${routesWithInactiveDays.length > 0 ? ` | Días inactivos: ${routesWithInactiveDays.join('; ')}` : ''}`
   );
   const now = /* @__PURE__ */ new Date();
   const currentDay = now.getDay();
@@ -372,11 +391,28 @@ export async function generateMasterPlan(
   if (invalidClients.length > 0) {
     addLog("warning", "Se encontraron " + invalidClients.length + " clientes sin coordenadas. Se agruparán al final.");
   }
-  const activeRoutes = routes.filter((r) => r.isDelivery && r.isAuthorized);
+  const activeRoutes = routes.filter((r) => r.isDelivery && r.isAuthorized && Array.isArray(r.activeDays) && r.activeDays.length > 0);
   const k = activeRoutes.length;
   if (k === 0 || validClients.length === 0) {
-    addLog("error", "No hay rutas activas o clientes.");
+    addLog("error", "No hay rutas activas (con al menos un día hábil) o clientes.");
     return { clients: allClients, visits: [], routes, logs };
+  }
+
+  // Mapa rápido de días activos por ruta
+  const activeDaysByRouteId = new Map<number, Set<string>>();
+  activeRoutes.forEach((r: any) => {
+    const validDays = Array.isArray(r.activeDays) ? r.activeDays.filter((d: string) => DAYS.includes(d)) : [...DAYS];
+    activeDaysByRouteId.set(r.id, new Set(validDays));
+  });
+
+  function isRouteActiveOnDay(routeId: number, dayName: string): boolean {
+    const set = activeDaysByRouteId.get(routeId);
+    if (!set) return false;
+    return set.has(dayName);
+  }
+
+  function getActiveRoutesOnDay(dayName: string): any[] {
+    return activeRoutes.filter((r: any) => isRouteActiveOnDay(r.id, dayName));
   }
 
   // Mapeo canónico de municipios foráneos a su corredor geográfico natural
@@ -509,6 +545,44 @@ export async function generateMasterPlan(
     routeDailyVisits[r.id] = Array(6).fill(null).map(() => []);
   });
 
+  function resolveAvailableRouteForDay(preferredRoute: any, dayName: string): any | null {
+    if (preferredRoute && isRouteActiveOnDay(preferredRoute.id, dayName)) {
+      return preferredRoute;
+    }
+    const candidates = getActiveRoutesOnDay(dayName);
+    if (candidates.length === 0) return null;
+    const dIdx = DAYS.indexOf(dayName);
+    let best = candidates[0];
+    let bestLoad = Infinity;
+    for (const cand of candidates) {
+      const dayLoad = dIdx !== -1 ? routeDailyVisits[cand.id][dIdx].length : 0;
+      const weekLoad = routeDailyVisits[cand.id].reduce((acc: number, arr: any[]) => acc + arr.length, 0);
+      const score = dayLoad * 3 + weekLoad;
+      if (score < bestLoad) {
+        bestLoad = score;
+        best = cand;
+      }
+    }
+    return best;
+  }
+
+  function findFallbackActiveDayForRoute(routeId: number, preferredDayName: string, excludeDays: Set<string>): string | null {
+    const set = activeDaysByRouteId.get(routeId);
+    if (!set || set.size === 0) return null;
+    const prefIdx = Math.max(0, DAYS.indexOf(preferredDayName));
+    const candidates = DAYS.filter((d) => set.has(d) && !excludeDays.has(d));
+    if (candidates.length === 0) return null;
+    candidates.sort((a, b) => {
+      const da = Math.abs(DAYS.indexOf(a) - prefIdx);
+      const db = Math.abs(DAYS.indexOf(b) - prefIdx);
+      const distA = Math.min(da, 6 - da);
+      const distB = Math.min(db, 6 - db);
+      if (distA !== distB) return distA - distB;
+      return routeDailyVisits[routeId][DAYS.indexOf(a)].length - routeDailyVisits[routeId][DAYS.indexOf(b)].length;
+    });
+    return candidates[0];
+  }
+
   // Conjunto de IDs de clientes ya programados
   const scheduledClientIds = new Set<number>();
 
@@ -567,13 +641,15 @@ export async function generateMasterPlan(
     }
   });
 
-  // 1.1 Asignar clientes con zona/ruta priorizada
+  // 1.1 Asignar clientes con zona/ruta priorizada (respetando días activos/inactivos por ruta)
   clientsWithFixedDaysZone.forEach(({ client: c, targetDays, cOverride, zOverride, corridor }) => {
     targetDays.forEach((dayName: string) => {
       const dIdx = DAYS.indexOf(dayName);
       if (dIdx === -1) return;
 
-      const targetR = resolveSpecificRoute(c, cOverride, zOverride, corridor, dayName) || r1Route;
+      const preferredR = resolveSpecificRoute(c, cOverride, zOverride, corridor, dayName) || r1Route;
+      const targetR = resolveAvailableRouteForDay(preferredR, dayName);
+      if (!targetR) return;
       routeDailyVisits[targetR.id][dIdx].push({
         ...c,
         assignedDay: dayName,
@@ -617,15 +693,26 @@ export async function generateMasterPlan(
     const mzDayIndices = Object.keys(dayCounts).map(Number);
     const mzBearing = getBearing(SJ_CENTER.lat, SJ_CENTER.lng, mz.centerLat, mz.centerLng);
 
-    let bestR = activeRoutes[0];
+    // Priorizar rutas activas en TODOS los días que requiere esta microzona
+    const fullyCompatibleRoutes = activeRoutes.filter((r: any) =>
+      mzDayIndices.every((dIdx) => isRouteActiveOnDay(r.id, DAYS[dIdx]))
+    );
+    const candidateRoutes = fullyCompatibleRoutes.length > 0 ? fullyCompatibleRoutes : activeRoutes;
+
+    let bestR = candidateRoutes[0];
     let minScore = Infinity;
 
-    activeRoutes.forEach((r: any) => {
+    candidateRoutes.forEach((r: any) => {
       let targetDaysLoad = 0;
       let hasEmptyDay = false;
       let minDistToExistingSameDay = Infinity;
+      let inactiveDaysPenalty = 0;
 
       mzDayIndices.forEach((dIdx: number) => {
+        if (!isRouteActiveOnDay(r.id, DAYS[dIdx])) {
+          inactiveDaysPenalty += 50000;
+          return;
+        }
         const existingDayList = routeDailyVisits[r.id][dIdx];
         const count = existingDayList.length;
         targetDaysLoad += count * (dayCounts[dIdx] || 1);
@@ -643,7 +730,7 @@ export async function generateMasterPlan(
       const weeklyTotal = routeDailyVisits[r.id].reduce((acc: number, d: any[]) => acc + d.length, 0);
 
       // Score base: balance de carga diaria en los días afectados + carga semanal
-      let score = targetDaysLoad * 3.5 + weeklyTotal;
+      let score = inactiveDaysPenalty + targetDaysLoad * 3.5 + weeklyTotal;
       if (hasEmptyDay) score -= 25;
 
       // Bonificación FUERTE si esta ruta ya atiende un punto muy cercano ese mismo día (evita 2 rutas en la misma ranchería/colonia)
@@ -667,18 +754,20 @@ export async function generateMasterPlan(
       }
     });
 
-    // Asignar TODA la microzona completa a la misma ruta ganadora
+    // Asignar TODA la microzona completa a la misma ruta ganadora (nunca en un día inactivo)
     mz.clients.forEach((c: any) => {
       const item = localItemById.get(c.id);
       if (!item) return;
       item.targetDays.forEach((dayName: string) => {
         const dIdx = DAYS.indexOf(dayName);
         if (dIdx !== -1) {
-          routeDailyVisits[bestR.id][dIdx].push({
+          const chosenR = resolveAvailableRouteForDay(bestR, dayName);
+          if (!chosenR) return;
+          routeDailyVisits[chosenR.id][dIdx].push({
             ...c,
             microzone: mz.label,
             assignedDay: dayName,
-            assignedRouteId: bestR.id
+            assignedRouteId: chosenR.id
           });
         }
       });
@@ -714,35 +803,44 @@ export async function generateMasterPlan(
     const fallbackR = corridor ? getRouteForName(corridor.targetName, 0) : r1Route;
 
     if (validZDays.length === 1) {
-      // Toda la zona en un solo día
+      // Toda la zona en un solo día (solo en rutas activas ese día)
       const dayName = validZDays[0];
       const dIdx = DAYS.indexOf(dayName);
       if (dIdx !== -1) {
-        const targetR = resolveRouteForZoneDay(zOverride, dayName, fallbackR);
-        zoneClients.forEach((c: any) => {
-          routeDailyVisits[targetR.id][dIdx].push({
-            ...c,
-            assignedDay: dayName,
-            assignedRouteId: targetR.id
+        const preferredR = resolveRouteForZoneDay(zOverride, dayName, fallbackR);
+        const targetR = resolveAvailableRouteForDay(preferredR, dayName);
+        if (targetR) {
+          zoneClients.forEach((c: any) => {
+            routeDailyVisits[targetR.id][dIdx].push({
+              ...c,
+              assignedDay: dayName,
+              assignedRouteId: targetR.id
+            });
+            scheduledClientIds.add(c.id);
           });
-          scheduledClientIds.add(c.id);
-        });
+        }
       }
     } else {
       // Zona con múltiples días (ej. Encarnación de Díaz: Lunes y Jueves, con ruta por día)
+      // Filtrar solo los días donde existe al menos una ruta activa
+      const activeZDays = validZDays.filter((dayName: string) => getActiveRoutesOnDay(dayName).length > 0);
+      if (activeZDays.length === 0) return;
+
       // Se ordenan por proximidad TSP para agrupar microzonas continuas y se reparten equitativamente
       const orderedZoneClients = nearestNeighborTSP(zoneClients, DEPOT.lat, DEPOT.lng);
 
-      // Separar clientes con visitas múltiples (visitFrequency >= validZDays.length)
-      const multiVisit = orderedZoneClients.filter((c: any) => (c.visitFrequency || 1) >= validZDays.length);
-      const singleVisit = orderedZoneClients.filter((c: any) => (c.visitFrequency || 1) < validZDays.length);
+      // Separar clientes con visitas múltiples (visitFrequency >= activeZDays.length)
+      const multiVisit = orderedZoneClients.filter((c: any) => (c.visitFrequency || 1) >= activeZDays.length);
+      const singleVisit = orderedZoneClients.filter((c: any) => (c.visitFrequency || 1) < activeZDays.length);
 
-      // Clientes multidía se visitan en TODOS los días de la zona
+      // Clientes multidía se visitan en TODOS los días activos de la zona
       multiVisit.forEach((c: any) => {
-        validZDays.forEach((dayName: string) => {
+        activeZDays.forEach((dayName: string) => {
           const dIdx = DAYS.indexOf(dayName);
           if (dIdx !== -1) {
-            const targetR = resolveRouteForZoneDay(zOverride, dayName, fallbackR);
+            const preferredR = resolveRouteForZoneDay(zOverride, dayName, fallbackR);
+            const targetR = resolveAvailableRouteForDay(preferredR, dayName);
+            if (!targetR) return;
             routeDailyVisits[targetR.id][dIdx].push({
               ...c,
               assignedDay: dayName,
@@ -753,12 +851,14 @@ export async function generateMasterPlan(
         scheduledClientIds.add(c.id);
       });
 
-      // Clientes de una visita se reparten equitativamente entre los días asignados a la zona
-      const perDay = Math.ceil(singleVisit.length / validZDays.length);
-      validZDays.forEach((dayName: string, step: number) => {
+      // Clientes de una visita se reparten equitativamente entre los días activos asignados a la zona
+      const perDay = Math.ceil(singleVisit.length / activeZDays.length);
+      activeZDays.forEach((dayName: string, step: number) => {
         const dIdx = DAYS.indexOf(dayName);
         if (dIdx !== -1) {
-          const targetR = resolveRouteForZoneDay(zOverride, dayName, fallbackR);
+          const preferredR = resolveRouteForZoneDay(zOverride, dayName, fallbackR);
+          const targetR = resolveAvailableRouteForDay(preferredR, dayName);
+          if (!targetR) return;
           const slice = singleVisit.slice(step * perDay, (step + 1) * perDay);
           slice.forEach((c: any) => {
             routeDailyVisits[targetR.id][dIdx].push({
@@ -773,7 +873,7 @@ export async function generateMasterPlan(
     }
   });
 
-  // 3. PRIORIDAD 3: FORÁNEOS RESTANTES CON CORREDOR GEOGRÁFICO
+  // 3. PRIORIDAD 3: FORÁNEOS RESTANTES CON CORREDOR GEOGRÁFICO (respetando días activos/inactivos)
   validClients.forEach((c: any) => {
     if (scheduledClientIds.has(c.id)) return;
     const corridor = getCorridorInfo(c.city);
@@ -783,19 +883,55 @@ export async function generateMasterPlan(
     const prefDay = corridor.preferredDay || 'Lunes';
     const freq = c.visitFrequency || 1;
     const daysToAssign = getSpacedDays(freq, prefDay);
+    const usedDays = new Set<string>();
 
     daysToAssign.forEach((dayName: string) => {
-      const dIdx = DAYS.indexOf(dayName);
-      if (dIdx !== -1) {
-        routeDailyVisits[targetR.id][dIdx].push({
-          ...c,
-          assignedDay: dayName,
-          assignedRouteId: targetR.id
-        });
+      if (isRouteActiveOnDay(targetR.id, dayName) && !usedDays.has(dayName)) {
+        const dIdx = DAYS.indexOf(dayName);
+        if (dIdx !== -1) {
+          routeDailyVisits[targetR.id][dIdx].push({
+            ...c,
+            assignedDay: dayName,
+            assignedRouteId: targetR.id
+          });
+          usedDays.add(dayName);
+        }
+        return;
+      }
+
+      // Si el día preferido está inactivo en la ruta del corredor, intentar otro día activo de esa misma ruta
+      const altDay = findFallbackActiveDayForRoute(targetR.id, dayName, usedDays);
+      if (altDay) {
+        const dIdx = DAYS.indexOf(altDay);
+        if (dIdx !== -1) {
+          routeDailyVisits[targetR.id][dIdx].push({
+            ...c,
+            assignedDay: altDay,
+            assignedRouteId: targetR.id
+          });
+          usedDays.add(altDay);
+        }
+        return;
+      }
+
+      // Si la ruta no tiene más días activos libres, buscar otra ruta activa en dayName
+      const altRoute = resolveAvailableRouteForDay(targetR, dayName);
+      if (altRoute && !usedDays.has(dayName)) {
+        const dIdx = DAYS.indexOf(dayName);
+        if (dIdx !== -1) {
+          routeDailyVisits[altRoute.id][dIdx].push({
+            ...c,
+            assignedDay: dayName,
+            assignedRouteId: altRoute.id
+          });
+          usedDays.add(dayName);
+        }
       }
     });
 
-    scheduledClientIds.add(c.id);
+    if (usedDays.size > 0) {
+      scheduledClientIds.add(c.id);
+    }
   });
 
   // 4. PRIORIDAD 4: CLIENTES FLEXIBLES (SAN JUAN DE LOS LAGOS Y ZONAS RESTANTES)
@@ -816,14 +952,17 @@ export async function generateMasterPlan(
     const mzBearing = getBearing(SJ_CENTER.lat, SJ_CENTER.lng, mz.centerLat, mz.centerLng);
     const maxFreq = Math.min(Math.max(...mz.clients.map((c: any) => c.visitFrequency || 1)), 3);
 
-    // Elegir la mejor ruta + día principal para la microzona completa
-    let bestRouteId = activeRoutes[0].id;
-    let bestPrimaryDayIdx = 0;
+    // Elegir la mejor ruta + día principal ACTIVO para la microzona completa
+    let bestRouteId: number | null = null;
+    let bestPrimaryDayIdx = -1;
     let minScore = Infinity;
 
     activeRoutes.forEach((r: any) => {
       const totalInRoute = routeDailyVisits[r.id].reduce((acc, d) => acc + d.length, 0);
       for (let d = 0; d < 6; d++) {
+        // Respetar estrictamente días inactivos configurados en Ajustes
+        if (!isRouteActiveOnDay(r.id, DAYS[d])) continue;
+
         const existingDayList = routeDailyVisits[r.id][d];
         const currentDayLoad = existingDayList.length;
         let score = currentDayLoad === 0 ? -10000 : (currentDayLoad * 3 + totalInRoute);
@@ -852,20 +991,42 @@ export async function generateMasterPlan(
       }
     });
 
+    if (bestRouteId === null || bestPrimaryDayIdx === -1) return;
+
+    const chosenRouteId = bestRouteId;
     const primaryDayName = DAYS[bestPrimaryDayIdx];
-    const spacedDays = getSpacedDays(maxFreq, primaryDayName);
+    const rawSpacedDays = getSpacedDays(maxFreq, primaryDayName);
+    const chosenSpacedDays: string[] = [];
+    for (const dName of rawSpacedDays) {
+      if (isRouteActiveOnDay(chosenRouteId, dName) && !chosenSpacedDays.includes(dName)) {
+        chosenSpacedDays.push(dName);
+      }
+    }
+    if (!chosenSpacedDays.includes(primaryDayName) && isRouteActiveOnDay(chosenRouteId, primaryDayName)) {
+      chosenSpacedDays.unshift(primaryDayName);
+    }
+    // Si algún día espaciado estaba inactivo en la ruta, completar con otros días activos menos cargados de la misma ruta
+    if (chosenSpacedDays.length < maxFreq) {
+      const remainingActiveDays = DAYS
+        .filter((dName) => isRouteActiveOnDay(chosenRouteId, dName) && !chosenSpacedDays.includes(dName))
+        .sort((a, b) => routeDailyVisits[chosenRouteId][DAYS.indexOf(a)].length - routeDailyVisits[chosenRouteId][DAYS.indexOf(b)].length);
+      for (const extraD of remainingActiveDays) {
+        if (chosenSpacedDays.length >= maxFreq) break;
+        chosenSpacedDays.push(extraD);
+      }
+    }
 
     mz.clients.forEach((c: any) => {
-      const cFreq = Math.min(c.visitFrequency || 1, spacedDays.length);
-      const cDays = spacedDays.slice(0, cFreq);
+      const cFreq = Math.min(c.visitFrequency || 1, chosenSpacedDays.length);
+      const cDays = chosenSpacedDays.slice(0, cFreq);
       cDays.forEach((chosenDayName: string) => {
         const dIdx = DAYS.indexOf(chosenDayName);
-        if (dIdx !== -1) {
-          routeDailyVisits[bestRouteId][dIdx].push({
+        if (dIdx !== -1 && isRouteActiveOnDay(chosenRouteId, chosenDayName)) {
+          routeDailyVisits[chosenRouteId][dIdx].push({
             ...c,
             microzone: mz.label,
             assignedDay: chosenDayName,
-            assignedRouteId: bestRouteId
+            assignedRouteId: chosenRouteId
           });
         }
       });
@@ -881,10 +1042,13 @@ export async function generateMasterPlan(
 
   for (const route of activeRoutes) {
     for (let dayIdx = 0; dayIdx < 6; dayIdx++) {
+      const actualDay = DAYS[dayIdx];
+      // Blindaje final: nunca generar visitas ni polilíneas en días inactivos de la ruta
+      if (!isRouteActiveOnDay(route.id, actualDay)) continue;
+
       const clientsInDay = routeDailyVisits[route.id][dayIdx];
       if (clientsInDay.length === 0) continue;
 
-      const actualDay = DAYS[dayIdx];
       const optResult = await optimizeRouteOrderWithRoads(clientsInDay, DEPOT);
       const orderedDay = optResult.ordered;
       const geomKey = `${route.id}_${actualDay}`;
@@ -921,10 +1085,10 @@ export async function generateMasterPlan(
     }
   }
 
-  // 5b. PRESERVAR VISITAS EXTRAS / SOBRE PEDIDO YA AGENDADAS EN LA SEMANA ACTUAL (PARA RUTAS ACTIVAS)
+  // 5b. PRESERVAR VISITAS EXTRAS / SOBRE PEDIDO YA AGENDADAS EN LA SEMANA ACTUAL (SOLO EN RUTAS Y DÍAS ACTIVOS)
   const activeRouteIdsSet = new Set(activeRoutes.map((r: any) => r.id));
   const preservedExtras = (existingVisits || []).filter((ev: any) =>
-    ev && ev.isExtra === true && activeRouteIdsSet.has(ev.routeId)
+    ev && ev.isExtra === true && activeRouteIdsSet.has(ev.routeId) && isRouteActiveOnDay(ev.routeId, ev.day)
   );
   preservedExtras.forEach((ev: any) => {
     const alreadyExists = allVisits.some(

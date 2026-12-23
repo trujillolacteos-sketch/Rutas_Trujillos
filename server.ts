@@ -127,7 +127,9 @@ import {
 } from './server/zonesSheetService.ts';
 import {
   saveRouteAssignmentsToGoogleSheet,
-  loadRouteAssignmentsFromGoogleSheet
+  loadRouteAssignmentsFromGoogleSheet,
+  normalizeActiveDaysList,
+  ALL_ROUTE_DAYS
 } from './server/routeAssignmentsSheetService.ts';
 import {
   executeOdooTagsFidelizacion,
@@ -539,7 +541,7 @@ async function initPersistentDatabase() {
         };
       }
 
-      // Restaurar estatus Activa/Deshabilitada (isAuthorized, isDelivery) desde Google Sheets
+      // Restaurar estatus Activa/Deshabilitada (isAuthorized, isDelivery, activeDays) desde Google Sheets
       if (hasStatuses) {
         const existingList = Array.isArray(currentState.routes) ? currentState.routes : [];
         if (existingList.length === 0 && Array.isArray(sheetAssignments.routeList) && sheetAssignments.routeList.length > 0) {
@@ -547,7 +549,8 @@ async function initPersistentDatabase() {
             id: sr.id,
             name: sr.name,
             isAuthorized: Boolean(sr.isAuthorized),
-            isDelivery: Boolean(sr.isDelivery)
+            isDelivery: Boolean(sr.isDelivery),
+            activeDays: Array.isArray(sr.activeDays) ? sr.activeDays : [...ALL_ROUTE_DAYS]
           }));
         } else {
           currentState.routes = existingList.map((r: any) => {
@@ -560,7 +563,10 @@ async function initPersistentDatabase() {
               return {
                 ...r,
                 isAuthorized: Boolean(st.isAuthorized),
-                isDelivery: Boolean(st.isDelivery)
+                isDelivery: Boolean(st.isDelivery),
+                activeDays: st.activeDays !== undefined
+                  ? st.activeDays
+                  : (Array.isArray(r.activeDays) ? r.activeDays : [...ALL_ROUTE_DAYS])
               };
             }
             return r;
@@ -645,7 +651,8 @@ function buildAllRoutesSheetPayload(curState: any, extraAssignments: any[] = [])
       empleadoNombre: empNombre,
       salarioBase,
       isAuthorized: r.isAuthorized !== false,
-      isDelivery: r.isDelivery !== false
+      isDelivery: r.isDelivery !== false,
+      activeDays: Array.isArray(r.activeDays) ? r.activeDays : [...ALL_ROUTE_DAYS]
     });
   }
 
@@ -714,15 +721,20 @@ export async function triggerWeeklyAutomatedSync(options: { preserveExplicitRout
       const existingState = loadState();
       console.log("Iniciando cálculo automático semanal de rutas y sincronización con Odoo...");
 
-      // 1. Fuente de verdad de rutas activas/deshabilitadas (Google Sheets Asignacion_Rutas)
-      // Evita que un reinicio, respaldo antiguo o cron de domingo reactive rutas deshabilitadas en Ajustes.
-      let authoritativeRouteStatuses: Record<string, { isAuthorized: boolean; isDelivery: boolean }> | null = null;
+      // 1. Fuente de verdad de rutas activas/deshabilitadas y días activos (Google Sheets Asignacion_Rutas)
+      // Evita que un reinicio, respaldo antiguo o cron de domingo reactive rutas o días deshabilitados en Ajustes.
+      let authoritativeRouteStatuses: Record<string, { isAuthorized: boolean; isDelivery: boolean; activeDays?: string[] }> | null = null;
       let routesForPlan = Array.isArray(existingState.routes) ? [...existingState.routes] : [];
 
       if (options.preserveExplicitRoutes) {
         authoritativeRouteStatuses = {};
         for (const r of routesForPlan) {
-          const st = { isAuthorized: r.isAuthorized !== false, isDelivery: r.isDelivery !== false };
+          const normalizedDays = normalizeActiveDaysList(r.activeDays);
+          const st = {
+            isAuthorized: r.isAuthorized !== false,
+            isDelivery: r.isDelivery !== false,
+            activeDays: normalizedDays !== undefined ? normalizedDays : [...ALL_ROUTE_DAYS]
+          };
           authoritativeRouteStatuses[String(r.id)] = st;
           if (r.name) {
             authoritativeRouteStatuses[r.name] = st;
@@ -739,7 +751,8 @@ export async function triggerWeeklyAutomatedSync(options: { preserveExplicitRout
                 id: sr.id,
                 name: sr.name,
                 isAuthorized: Boolean(sr.isAuthorized),
-                isDelivery: Boolean(sr.isDelivery)
+                isDelivery: Boolean(sr.isDelivery),
+                activeDays: Array.isArray(sr.activeDays) ? sr.activeDays : [...ALL_ROUTE_DAYS]
               }));
             } else {
               routesForPlan = routesForPlan.map((r: any) => {
@@ -749,13 +762,20 @@ export async function triggerWeeklyAutomatedSync(options: { preserveExplicitRout
                   sheetAssignments.routeStatuses[r.name] ||
                   sheetAssignments.routeStatuses[nameLower];
                 return st
-                  ? { ...r, isAuthorized: Boolean(st.isAuthorized), isDelivery: Boolean(st.isDelivery) }
+                  ? {
+                      ...r,
+                      isAuthorized: Boolean(st.isAuthorized),
+                      isDelivery: Boolean(st.isDelivery),
+                      activeDays: st.activeDays !== undefined
+                        ? st.activeDays
+                        : (Array.isArray(r.activeDays) ? r.activeDays : [...ALL_ROUTE_DAYS])
+                    }
                   : r;
               });
             }
             console.log(
               '[triggerWeeklyAutomatedSync] Estatus autoritativo de rutas verificado desde Google Sheets:',
-              routesForPlan.map((r: any) => `${r.name}(auth=${r.isAuthorized},deliv=${r.isDelivery})`).join(', ')
+              routesForPlan.map((r: any) => `${r.name}(auth=${r.isAuthorized},deliv=${r.isDelivery},dias=${Array.isArray(r.activeDays) ? r.activeDays.length : 6}/6)`).join(', ')
             );
           }
         } catch (sheetRouteErr: any) {
@@ -1182,11 +1202,15 @@ async function startServer() {
       if (req.body?.zoneOverrides || req.body?.clientOverrides || req.body?.disabledZones || isExplicitRouteUpdate) {
         const existing = loadState();
         if (isExplicitRouteUpdate) {
-          existing.routes = req.body.routes.map((r: any) => ({
-            ...r,
-            isAuthorized: Boolean(r.isAuthorized),
-            isDelivery: Boolean(r.isDelivery)
-          }));
+          existing.routes = req.body.routes.map((r: any) => {
+            const normalizedDays = normalizeActiveDaysList(r.activeDays);
+            return {
+              ...r,
+              isAuthorized: Boolean(r.isAuthorized),
+              isDelivery: Boolean(r.isDelivery),
+              activeDays: normalizedDays !== undefined ? normalizedDays : [...ALL_ROUTE_DAYS]
+            };
+          });
         }
         if (req.body?.zoneOverrides) {
           existing.zoneOverrides = { ...(existing.zoneOverrides || {}), ...req.body.zoneOverrides };
@@ -1534,12 +1558,16 @@ async function startServer() {
 
   app.post('/api/routes/:id', async (req, res) => {
     const { id } = req.params;
-    const { isDelivery, isAuthorized } = req.body;
+    const { isDelivery, isAuthorized, activeDays } = req.body;
     const state = loadState();
     const route = state.routes.find((r: any) => String(r.id) === String(id));
     if (route) {
       if (isDelivery !== undefined) route.isDelivery = Boolean(isDelivery);
       if (isAuthorized !== undefined) route.isAuthorized = Boolean(isAuthorized);
+      if (activeDays !== undefined) {
+        const normalizedDays = normalizeActiveDaysList(activeDays);
+        route.activeDays = normalizedDays !== undefined ? normalizedDays : [...ALL_ROUTE_DAYS];
+      }
       saveState(state);
       // Respaldar permanentemente en Google Sheets de forma secuencial antes de responder
       await saveRouteAssignmentsToGoogleSheet(
@@ -1858,10 +1886,13 @@ async function startServer() {
 
       const suggestionData = suggestRoutesForClient(state, clientId, day);
       const activeRoutes = (state.routes || []).filter(
-        (r) => r.isAuthorized !== false && r.isDelivery !== false
+        (r) =>
+          r.isAuthorized !== false &&
+          r.isDelivery !== false &&
+          (!Array.isArray(r.activeDays) || r.activeDays.includes(day))
       );
       if (activeRoutes.length === 0) {
-        return res.status(400).json({ error: 'No hay rutas de reparto activas para asignar.' });
+        return res.status(400).json({ error: `No hay rutas de reparto activas para el día ${day}.` });
       }
 
       const chosenSuggestion = requestedRouteId
@@ -1872,6 +1903,10 @@ async function startServer() {
         (r) => r.id === (requestedRouteId || chosenSuggestion?.routeId)
       );
       if (!targetRoute) {
+        const rawMatch = (state.routes || []).find((r) => r.id === requestedRouteId);
+        if (rawMatch && rawMatch.isAuthorized !== false && rawMatch.isDelivery !== false && Array.isArray(rawMatch.activeDays) && !rawMatch.activeDays.includes(day)) {
+          return res.status(400).json({ error: `La ruta "${rawMatch.name}" está configurada como inactiva el día ${day} en Ajustes.` });
+        }
         return res.status(400).json({ error: 'La ruta seleccionada no está activa para reparto.' });
       }
 
@@ -2000,6 +2035,9 @@ async function startServer() {
       );
       if (!targetRoute) {
         return res.status(400).json({ error: 'La ruta destino no está activa.' });
+      }
+      if (Array.isArray(targetRoute.activeDays) && !targetRoute.activeDays.includes(nextDay)) {
+        return res.status(400).json({ error: `La ruta "${targetRoute.name}" está configurada como inactiva el día ${nextDay} en Ajustes.` });
       }
 
       const moved = nextRouteId !== existing.routeId || nextDay !== existing.day;

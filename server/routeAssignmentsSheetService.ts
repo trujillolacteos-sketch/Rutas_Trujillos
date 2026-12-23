@@ -4,6 +4,8 @@ import fs from 'fs';
 const SPREADSHEET_ID = process.env.NEW_SPREADSHEET_ID || '1Qh14NXamdskjHWPQj2VaijhwBGPSvSaPl2d76fEvElE';
 const SHEET_NAME = 'Asignacion_Rutas';
 
+export const ALL_ROUTE_DAYS = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'] as const;
+
 export const ASSIGNMENT_HEADERS = [
   'ID Ruta',
   'Nombre Ruta',
@@ -13,8 +15,56 @@ export const ASSIGNMENT_HEADERS = [
   'Última Modificación',
   'Modificado Por',
   'Autorizada',
-  'Es de Reparto'
+  'Es de Reparto',
+  'Días Activos'
 ];
+
+function normalizeDayToken(raw: string): string | null {
+  const clean = String(raw || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+  if (!clean) return null;
+  if (clean.startsWith('lun')) return 'Lunes';
+  if (clean.startsWith('mar')) return 'Martes';
+  if (clean.startsWith('mie')) return 'Miércoles';
+  if (clean.startsWith('jue')) return 'Jueves';
+  if (clean.startsWith('vie')) return 'Viernes';
+  if (clean.startsWith('sab')) return 'Sábado';
+  return null;
+}
+
+export function normalizeActiveDaysList(raw: any): string[] | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (Array.isArray(raw)) {
+    const matched = new Set<string>();
+    for (const item of raw) {
+      const canonical = normalizeDayToken(String(item || ''));
+      if (canonical) matched.add(canonical);
+    }
+    return ALL_ROUTE_DAYS.filter((d) => matched.has(d));
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return undefined;
+    const upper = trimmed.toUpperCase();
+    if (upper === 'NINGUNO' || upper === 'NONE' || upper === '-' || upper === 'INACTIVA') {
+      return [];
+    }
+    if (upper === 'TODOS' || upper === 'ALL') {
+      return [...ALL_ROUTE_DAYS];
+    }
+    const parts = trimmed.split(/[,;|/]+/);
+    const matched = new Set<string>();
+    for (const p of parts) {
+      const canonical = normalizeDayToken(p);
+      if (canonical) matched.add(canonical);
+    }
+    return matched.size > 0 ? ALL_ROUTE_DAYS.filter((d) => matched.has(d)) : undefined;
+  }
+  return undefined;
+}
 
 /**
  * Sanitiza texto para evitar inyecciones de fórmulas en celdas de Google Sheets
@@ -78,7 +128,7 @@ async function ensureSheetExists(token: string): Promise<{ exists: boolean; shee
 
     // Escribir fila de encabezados
     await fetch(
-      `https://sheets.googleapis.com/v4/spreadsheets/${SPREADSHEET_ID}/values/'${SHEET_NAME}'!A1:I1?valueInputOption=USER_ENTERED`,
+      `https://sheets.googleapis.com/v4/spreadsheets/${SPREADSHEET_ID}/values/'${SHEET_NAME}'!A1:J1?valueInputOption=USER_ENTERED`,
       {
         method: 'PUT',
         headers: {
@@ -140,6 +190,7 @@ export interface RouteAssignmentItem {
   salarioBase?: number;
   isDelivery?: boolean;
   isAuthorized?: boolean;
+  activeDays?: string[];
 }
 
 export interface SheetRouteStatus {
@@ -147,6 +198,7 @@ export interface SheetRouteStatus {
   name: string;
   isAuthorized: boolean;
   isDelivery: boolean;
+  activeDays?: string[];
 }
 
 // Cola secuencial de escritura para evitar condiciones de carrera al pulsar botones rápido en Ajustes
@@ -173,7 +225,10 @@ export async function saveRouteAssignmentsToGoogleSheet(
       const rows = assignments.map(a => {
         const isAuth = a.isAuthorized !== false;
         const isDeliv = a.isDelivery !== false;
-        const estatus = (isAuth && isDeliv) ? 'Activa' : 'Deshabilitada';
+        const normalizedDays = normalizeActiveDaysList(a.activeDays);
+        const daysToWrite = normalizedDays !== undefined ? normalizedDays : [...ALL_ROUTE_DAYS];
+        const daysCell = daysToWrite.length === 0 ? 'NINGUNO' : daysToWrite.join(', ');
+        const estatus = (isAuth && isDeliv && daysToWrite.length > 0) ? 'Activa' : 'Deshabilitada';
         return [
           String(a.routeId),
           sanitizeCell(a.routeName),
@@ -183,13 +238,14 @@ export async function saveRouteAssignmentsToGoogleSheet(
           nowStr,
           sanitizeCell(modifiedBy),
           isAuth ? 'Sí' : 'No',
-          isDeliv ? 'Sí' : 'No'
+          isDeliv ? 'Sí' : 'No',
+          sanitizeCell(daysCell)
         ];
       });
 
       // 1. Limpiar datos previos
       await fetch(
-        `https://sheets.googleapis.com/v4/spreadsheets/${SPREADSHEET_ID}/values/'${SHEET_NAME}'!A2:I50:clear`,
+        `https://sheets.googleapis.com/v4/spreadsheets/${SPREADSHEET_ID}/values/'${SHEET_NAME}'!A2:J50:clear`,
         {
           method: 'POST',
           headers: {
@@ -201,7 +257,7 @@ export async function saveRouteAssignmentsToGoogleSheet(
 
       // 2. Reescribir encabezados
       await fetch(
-        `https://sheets.googleapis.com/v4/spreadsheets/${SPREADSHEET_ID}/values/'${SHEET_NAME}'!A1:I1?valueInputOption=USER_ENTERED`,
+        `https://sheets.googleapis.com/v4/spreadsheets/${SPREADSHEET_ID}/values/'${SHEET_NAME}'!A1:J1?valueInputOption=USER_ENTERED`,
         {
           method: 'PUT',
           headers: {
@@ -215,7 +271,7 @@ export async function saveRouteAssignmentsToGoogleSheet(
       // 3. Escribir filas
       if (rows.length > 0) {
         const writeRes = await fetch(
-          `https://sheets.googleapis.com/v4/spreadsheets/${SPREADSHEET_ID}/values/'${SHEET_NAME}'!A2:I${rows.length + 1}?valueInputOption=USER_ENTERED`,
+          `https://sheets.googleapis.com/v4/spreadsheets/${SPREADSHEET_ID}/values/'${SHEET_NAME}'!A2:J${rows.length + 1}?valueInputOption=USER_ENTERED`,
           {
             method: 'PUT',
             headers: {
@@ -252,7 +308,7 @@ export async function saveRouteAssignmentsToGoogleSheet(
 export async function loadRouteAssignmentsFromGoogleSheet(): Promise<{
   routeEmployees: Record<string, string>;
   baseSalaries: Record<string, number>;
-  routeStatuses: Record<string, { isAuthorized: boolean; isDelivery: boolean }>;
+  routeStatuses: Record<string, { isAuthorized: boolean; isDelivery: boolean; activeDays?: string[] }>;
   routeList: SheetRouteStatus[];
 } | null> {
   try {
@@ -260,7 +316,7 @@ export async function loadRouteAssignmentsFromGoogleSheet(): Promise<{
     if (!token) return null;
 
     const res = await fetch(
-      `https://sheets.googleapis.com/v4/spreadsheets/${SPREADSHEET_ID}/values/'${SHEET_NAME}'!A2:I50`,
+      `https://sheets.googleapis.com/v4/spreadsheets/${SPREADSHEET_ID}/values/'${SHEET_NAME}'!A2:J50`,
       { headers: { Authorization: `Bearer ${token}` } }
     );
     if (!res.ok) return null;
@@ -271,7 +327,7 @@ export async function loadRouteAssignmentsFromGoogleSheet(): Promise<{
 
     const routeEmployees: Record<string, string> = {};
     const baseSalaries: Record<string, number> = {};
-    const routeStatuses: Record<string, { isAuthorized: boolean; isDelivery: boolean }> = {};
+    const routeStatuses: Record<string, { isAuthorized: boolean; isDelivery: boolean; activeDays?: string[] }> = {};
     const routeList: SheetRouteStatus[] = [];
 
     const parseYesNo = (val: string): boolean | null => {
@@ -290,6 +346,7 @@ export async function loadRouteAssignmentsFromGoogleSheet(): Promise<{
       const estatusStr = (r[4] || '').trim().toLowerCase();
       const authParsed = parseYesNo(r[7] || '');
       const delivParsed = parseYesNo(r[8] || '');
+      const activeDaysParsed = normalizeActiveDaysList(r[9] || '');
 
       if (empNombre === '-- Sin chofer asignado --' || empNombre === 'Sin chofer') {
         empNombre = '';
@@ -314,12 +371,13 @@ export async function loadRouteAssignmentsFromGoogleSheet(): Promise<{
           }
         }
 
-        // Restaurar estatus exacto (Autorizada / Es de Reparto) sin confundir IDs con nombres
-        if (authParsed !== null || delivParsed !== null || estatusStr) {
+        // Restaurar estatus exacto (Autorizada / Es de Reparto / Días Activos) sin confundir IDs con nombres
+        if (authParsed !== null || delivParsed !== null || estatusStr || activeDaysParsed !== undefined) {
           const fallbackActive = estatusStr !== 'deshabilitada' && estatusStr !== 'inactiva';
-          const statusObj = {
+          const statusObj: { isAuthorized: boolean; isDelivery: boolean; activeDays?: string[] } = {
             isAuthorized: authParsed !== null ? authParsed : fallbackActive,
-            isDelivery: delivParsed !== null ? delivParsed : fallbackActive
+            isDelivery: delivParsed !== null ? delivParsed : fallbackActive,
+            ...(activeDaysParsed !== undefined ? { activeDays: activeDaysParsed } : {})
           };
           routeStatuses[routeId] = statusObj;
           if (routeName) {
@@ -331,7 +389,8 @@ export async function loadRouteAssignmentsFromGoogleSheet(): Promise<{
             id: Number.isFinite(numericId) && String(numericId) === routeId ? numericId : routeId,
             name: routeName || `Ruta ${routeId}`,
             isAuthorized: statusObj.isAuthorized,
-            isDelivery: statusObj.isDelivery
+            isDelivery: statusObj.isDelivery,
+            ...(activeDaysParsed !== undefined ? { activeDays: activeDaysParsed } : {})
           });
         }
       }

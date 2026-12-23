@@ -852,6 +852,14 @@ export default function PlannerView({ state, role, user, setState }: { state: Ap
   };
 
   const activeRouteObj = allowedRoutes.find((r) => r.id === selectedRoute) || allowedRoutes[0] || null;
+  const selectedSpecificRouteObj = selectedRoute && selectedRoute !== 0
+    ? allowedRoutes.find((r) => r.id === selectedRoute) || null
+    : null;
+  const isSelectedRouteInactiveOnDay = Boolean(
+    selectedSpecificRouteObj &&
+    Array.isArray(selectedSpecificRouteObj.activeDays) &&
+    !selectedSpecificRouteObj.activeDays.includes(selectedDay)
+  );
 
   const renderUnscheduledModal = () => (
     <UnscheduledClientModal
@@ -1022,7 +1030,18 @@ export default function PlannerView({ state, role, user, setState }: { state: Ap
             value={selectedDay}
             onChange={e => setSelectedDay(e.target.value)}
           >
-            {days.map(d => <option key={d} value={d}>{d}</option>)}
+            {days.map(d => {
+              const isDayOff = Boolean(
+                selectedSpecificRouteObj &&
+                Array.isArray(selectedSpecificRouteObj.activeDays) &&
+                !selectedSpecificRouteObj.activeDays.includes(d)
+              );
+              return (
+                <option key={d} value={d}>
+                  {isDayOff ? `${d} (Inactivo)` : d}
+                </option>
+              );
+            })}
           </select>
           <select 
             className={`bg-white border text-sm rounded-xl px-4 py-2 outline-none focus:ring-2 focus:ring-blue-500 font-medium border-slate-200 text-slate-700`}
@@ -1058,6 +1077,15 @@ export default function PlannerView({ state, role, user, setState }: { state: Ap
         <div className="bg-emerald-50 text-emerald-700 p-3.5 rounded-xl border border-emerald-100 flex items-center gap-2 text-sm font-medium animate-in fade-in">
           <CheckCircle className="w-4 h-4 shrink-0 text-emerald-600" />
           <span>{sheetMsg}</span>
+        </div>
+      )}
+
+      {isSelectedRouteInactiveOnDay && selectedSpecificRouteObj && (
+        <div className="bg-amber-50 text-amber-900 p-3.5 rounded-xl border border-amber-200 flex items-center gap-2.5 text-sm font-medium">
+          <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600" />
+          <span>
+            <b>{selectedSpecificRouteObj.name}</b> está configurada como <b>INACTIVA</b> los días <b>{selectedDay}</b> en Ajustes del Sistema. No se programan visitas regulares para esta ruta en este día.
+          </span>
         </div>
       )}
 

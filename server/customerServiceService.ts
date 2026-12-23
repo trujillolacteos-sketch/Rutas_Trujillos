@@ -179,7 +179,10 @@ export function suggestRoutesForClient(
   }
 
   const activeRoutes = (state.routes || []).filter(
-    (r) => r.isAuthorized !== false && r.isDelivery !== false
+    (r) =>
+      r.isAuthorized !== false &&
+      r.isDelivery !== false &&
+      (!Array.isArray(r.activeDays) || r.activeDays.includes(day))
   );
   const allDayVisits = (state.visits || []).filter((v) => v.day === day);
   const existingVisitsToday = allDayVisits.filter((v) => v.clientId === clientId);
