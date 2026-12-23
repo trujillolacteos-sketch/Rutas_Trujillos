@@ -166,7 +166,19 @@ export default function ProductionPipelineView({
   const [espNotas, setEspNotas] = useState('');
   const [desueradoModalLot, setDesueradoModalLot] = useState<any>(null);
   const [desueradoNewKg, setDesueradoNewKg] = useState('');
+  const [desueradoMermaKg, setDesueradoMermaKg] = useState('');
   const [desueradoNotas, setDesueradoNotas] = useState('');
+
+  useEffect(() => {
+    if (!desueradoModalLot) {
+      setDesueradoMermaKg('');
+      return;
+    }
+    const kgAntes = Number(desueradoModalLot.kgAntesDesuerado) || Number(desueradoModalLot.cantidadInicial) || 0;
+    const kgActual = Number(desueradoModalLot.cantidadInicial) || 0;
+    const mermaInit = Math.max(0, Number((kgAntes - kgActual).toFixed(3)));
+    setDesueradoMermaKg(mermaInit > 0 ? String(mermaInit) : '');
+  }, [desueradoModalLot]);
 
   // ==========================
   // PHASE 4: EMPAQUE + ODOO STATE
@@ -856,7 +868,7 @@ export default function ProductionPipelineView({
   };
 
   const handleSaveDesuerado = async () => {
-    if (!desueradoModalLot || !Number(desueradoNewKg)) return;
+    if (!desueradoModalLot || !Number(desueradoNewKg) || Number(desueradoNewKg) <= 0) return;
     setSaving(true);
     try {
       const res = await apiFetch('/api/production/pipeline/desuerado', {
@@ -865,6 +877,7 @@ export default function ProductionPipelineView({
         body: JSON.stringify({
           lotId: desueradoModalLot.id,
           kgPostDesuerado: Number(desueradoNewKg),
+          mermaDesuerado: Number(desueradoMermaKg) || 0,
           notas: desueradoNotas
         })
       });
@@ -873,6 +886,7 @@ export default function ProductionPipelineView({
         setFeedback({ type: 'success', text: data.message });
         setDesueradoModalLot(null);
         setDesueradoNewKg('');
+        setDesueradoMermaKg('');
         setDesueradoNotas('');
         await loadAllData();
       } else {
@@ -3205,28 +3219,101 @@ export default function ProductionPipelineView({
       {/* Recosteo movido dentro de la pestaña Historial de Producción */}
 
       {/* Modal: Actualizar Peso Post-Desuerado (1–3 días) */}
-      {desueradoModalLot && (
+      {desueradoModalLot && (() => {
+        const kgAntes = Number(desueradoModalLot.kgAntesDesuerado) || Number(desueradoModalLot.cantidadInicial) || 0;
+        const costoTot = Number(desueradoModalLot.costoTotal) || 0;
+        const costoUnitPrev = Number(desueradoModalLot.costoUnitario) || 0;
+        const finalNum = parseFloat(desueradoNewKg) || 0;
+        const mermaNum = Math.max(0, Number((kgAntes - finalNum).toFixed(3)));
+        const mermaPct = kgAntes > 0 ? (mermaNum / kgAntes) * 100 : 0;
+        const costoUnitNuevo = finalNum > 0 ? costoTot / finalNum : 0;
+        const highMerma = kgAntes > 0 && finalNum > 0 && mermaPct > 35;
+
+        return (
         <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl space-y-4">
             <div className="flex items-center justify-between">
-              <h4 className="font-black text-slate-900">Peso Real Post-Desuerado</h4>
+              <h4 className="font-black text-slate-900">Desuerado / Peso Real Post-Desuerado</h4>
               <button onClick={() => setDesueradoModalLot(null)} className="p-1 text-slate-400 hover:text-slate-700">
                 <X className="w-5 h-5" />
               </button>
             </div>
             <p className="text-xs text-slate-600">
-              Lote <b className="font-mono">{desueradoModalLot.lote}</b> ({desueradoModalLot.subtipoNombre}). Peso anterior: <b>{desueradoModalLot.cantidadInicial} {desueradoModalLot.unidad}</b>. Al actualizar, el costo/kg se recalcula automáticamente al peso real antes de empacar.
+              Lote <b className="font-mono">{desueradoModalLot.lote}</b> ({desueradoModalLot.subtipoNombre || desueradoModalLot.familiaNombre}). Peso antes de desuerar: <b>{kgAntes.toFixed(2)} {desueradoModalLot.unidad}</b>. Al actualizar, el costo/{desueradoModalLot.unidad} y cualquier <b>empaque ligado</b> se recalculan automáticamente.
             </p>
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">Peso Real Actual ({desueradoModalLot.unidad})</label>
-              <input
-                type="number"
-                step="0.01"
-                value={desueradoNewKg}
-                onChange={(e) => setDesueradoNewKg(e.target.value)}
-                className="w-full px-3 py-2.5 border border-indigo-300 rounded-xl text-sm font-black"
-              />
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-bold text-amber-800 mb-1">
+                  Merma / Perdidos ({desueradoModalLot.unidad})
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={desueradoMermaKg}
+                  placeholder="Ej. 3"
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setDesueradoMermaKg(v);
+                    const m = Math.max(0, parseFloat(v) || 0);
+                    if (kgAntes > 0) {
+                      setDesueradoNewKg(String(Math.max(0, Number((kgAntes - m).toFixed(3)))));
+                    }
+                  }}
+                  className="w-full px-3 py-2.5 border border-amber-300 bg-amber-50/40 rounded-xl text-sm font-black font-mono text-amber-950"
+                />
+                <span className="text-[10px] text-amber-700 block mt-0.5">Suero perdido (se resta)</span>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-indigo-800 mb-1">
+                  Peso Final que Quedó ({desueradoModalLot.unidad})
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  value={desueradoNewKg}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setDesueradoNewKg(v);
+                    const f = parseFloat(v);
+                    if (!Number.isNaN(f) && kgAntes > 0) {
+                      setDesueradoMermaKg(String(Math.max(0, Number((kgAntes - f).toFixed(3)))));
+                    }
+                  }}
+                  className="w-full px-3 py-2.5 border border-indigo-300 rounded-xl text-sm font-black font-mono text-indigo-950"
+                />
+                <span className="text-[10px] text-indigo-700 block mt-0.5">Queso real resultante</span>
+              </div>
             </div>
+
+            {finalNum > 0 && (
+              <div className={`p-3 rounded-2xl border text-xs ${highMerma ? 'bg-rose-50 border-rose-300 text-rose-900' : 'bg-indigo-50 border-indigo-200 text-indigo-950'}`}>
+                <div className="flex items-center justify-between font-bold">
+                  <span>Nuevo costo real por {desueradoModalLot.unidad}:</span>
+                  <span className="font-mono font-black text-sm">
+                    ${costoUnitPrev.toFixed(2)} → ${costoUnitNuevo.toFixed(2)}/{desueradoModalLot.unidad}
+                  </span>
+                </div>
+                <div className="text-[11px] mt-1 opacity-85">
+                  Merma aplicada: <b>{mermaNum.toFixed(2)} {desueradoModalLot.unidad}</b> ({mermaPct.toFixed(1)}%) · Impacta automáticamente el costo base y $/pieza del empacado.
+                </div>
+                {highMerma && finalNum < kgAntes * 0.5 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDesueradoMermaKg(String(finalNum));
+                      setDesueradoNewKg(String(Number(Math.max(0.01, kgAntes - finalNum).toFixed(3))));
+                    }}
+                    className="mt-2 w-full py-1.5 px-2.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-[11px] font-black"
+                  >
+                    ¿Quisiste decir {finalNum} {desueradoModalLot.unidad} de merma? Corregir a {(kgAntes - finalNum).toFixed(2)} {desueradoModalLot.unidad} finales
+                  </button>
+                )}
+              </div>
+            )}
+
             <div>
               <label className="block text-xs font-bold text-slate-600 mb-1">Observaciones (opcional)</label>
               <input
@@ -3248,15 +3335,16 @@ export default function ProductionPipelineView({
               <button
                 type="button"
                 onClick={handleSaveDesuerado}
-                disabled={saving}
-                className="flex-1 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold"
+                disabled={saving || finalNum <= 0}
+                className="flex-1 py-2.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold"
               >
-                {saving ? 'Guardando...' : 'Actualizar Peso'}
+                {saving ? 'Guardando...' : 'Actualizar Peso y Empaque'}
               </button>
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
     </div>
   );
 }

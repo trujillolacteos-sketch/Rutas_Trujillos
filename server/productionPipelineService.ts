@@ -1318,34 +1318,175 @@ export async function createPipelineEspecializacion(data: {
 }
 
 // =========================================================================
-// ACTUALIZAR PESO POST-DESUERADO (tras 1–3 días de reposo antes de empacar)
+// ACTUALIZAR PESO POST-DESUERADO (tras 1–3 días de reposo antes o después de empacar)
+// Soporta capturar peso final real (kgPostDesuerado) o merma perdida (mermaDesuerado)
+// y propaga automáticamente el nuevo costo unitario a hijos y empaques vinculados.
 // =========================================================================
 export function updatePipelineDesuerado(data: {
   lotId: string;
-  kgPostDesuerado: number;
+  kgPostDesuerado?: number;
+  mermaDesuerado?: number;
   notas?: string;
-}): { success: boolean; message: string; lot?: PipelineLot } {
+}): {
+  success: boolean;
+  message: string;
+  lot?: PipelineLot;
+  affectedEmpaquesCount?: number;
+} {
   const lots = loadPipelineLots();
   const lot = lots.find((l) => l.id === data.lotId || l.lote === data.lotId);
   if (!lot) return { success: false, message: 'Lote no encontrado.' };
 
-  const newKg = Number(data.kgPostDesuerado) || 0;
-  if (newKg <= 0) return { success: false, message: 'El peso post-desuerado debe ser mayor a 0.' };
+  const kgAntes = Number(lot.kgAntesDesuerado) || Number(lot.cantidadInicial) || 0;
+  let newKg = Number(data.kgPostDesuerado) || 0;
+  if ((!newKg || newKg <= 0) && data.mermaDesuerado !== undefined) {
+    const mermaIn = Math.max(0, Number(data.mermaDesuerado) || 0);
+    newKg = Number((kgAntes - mermaIn).toFixed(3));
+  }
+  if (newKg <= 0) {
+    return {
+      success: false,
+      message: 'El peso final post-desuerado debe ser mayor a 0 (la merma no puede igualar o superar el peso original).'
+    };
+  }
 
+  const prevUnit = Number(lot.costoUnitario) || 0;
   const yaEmpacado = Math.max(0, lot.cantidadInicial - lot.saldoDisponible);
-  lot.kgAntesDesuerado = lot.kgAntesDesuerado || lot.cantidadInicial;
+  lot.kgAntesDesuerado = kgAntes;
   lot.kgPostDesuerado = newKg;
   lot.fechaDesuerado = new Date().toISOString().slice(0, 10);
   lot.cantidadInicial = newKg;
   lot.saldoDisponible = Math.max(0, Number((newKg - yaEmpacado).toFixed(2)));
-  lot.merma = Number(Math.max(0, (lot.kgAntesDesuerado || newKg) - newKg).toFixed(2));
+  lot.merma = Number(Math.max(0, kgAntes - newKg).toFixed(3));
   lot.costoUnitario = newKg > 0 ? lot.costoTotal / newKg : lot.costoUnitario;
   if (data.notas) lot.notas = [lot.notas, `Desuerado: ${data.notas}`].filter(Boolean).join(' | ');
 
+  // Reflejar en production_store.json y propagar costo en cascada a hijos y empaques
+  const prods = loadLocalProduction();
+  const packs = loadLocalPackaging();
+  let prodsChanged = false;
+  let packsChanged = false;
+  let affectedEmpaquesCount = 0;
+
+  const normL = (s?: string) => String(s || '').trim().toLowerCase();
+
+  const selfProd = prods.find((p) => p.id === lot.id || normL(p.lote) === normL(lot.lote));
+  if (selfProd) {
+    selfProd.kgTotal = newKg;
+    selfProd.costoTotal = lot.costoTotal;
+    selfProd.costoPorKg = lot.costoUnitario;
+    prodsChanged = true;
+  }
+
+  const queue: PipelineLot[] = [lot];
+  const visited = new Set<string>([lot.id]);
+  const updatedPackIds = new Set<string>();
+
+  while (queue.length > 0) {
+    const curr = queue.shift()!;
+    const children = lots.filter(
+      (c) =>
+        !visited.has(c.id) &&
+        (c.parentLotId === curr.id ||
+          c.termoLotId === curr.id ||
+          Boolean(curr.lote && c.parentLote && normL(c.parentLote) === normL(curr.lote)))
+    );
+
+    for (const child of children) {
+      visited.add(child.id);
+
+      if (child.fase === 'especializacion') {
+        const cantBase = Number(child.kgAntesDesuerado) || Number(child.cantidadInicial) || 0;
+        const costoAdic = (child.registrosInsumos || []).reduce((s, r) => s + (Number(r.costoTotal) || 0), 0);
+        child.costoTotal = cantBase * (Number(curr.costoUnitario) || 0) + costoAdic;
+        child.costoUnitario = child.cantidadInicial > 0 ? child.costoTotal / child.cantidadInicial : 0;
+
+        const cProd = prods.find((p) => p.id === child.id || normL(p.lote) === normL(child.lote));
+        if (cProd) {
+          cProd.costoTotal = child.costoTotal;
+          cProd.costoPorKg = child.costoUnitario;
+          prodsChanged = true;
+        }
+      } else if (child.fase === 'empaque' && child.itemsEmpaque && child.itemsEmpaque.length > 0) {
+        const parentKg = Number(curr.cantidadInicial) || 0;
+        child.itemsEmpaque = child.itemsEmpaque.map((it) => {
+          const kg = Number(it.kg) || (Number(it.peso) || 0) * (Number(it.piezas) || 0);
+          const piezas = Number(it.piezas) || 0;
+          const costoBase = kg * (Number(curr.costoUnitario) || 0);
+          const costoTotal =
+            costoBase +
+            (Number(it.costoAdicional) || 0) +
+            (Number(it.costoEmpaque) || 0) +
+            (Number(it.costoEtiqueta) || 0);
+          return {
+            ...it,
+            kg,
+            costoBase,
+            costoTotal,
+            costoPieza: piezas > 0 ? costoTotal / piezas : 0,
+            aprovechamientoLinea: parentKg > 0 ? (kg / parentKg) * 100 : it.aprovechamientoLinea
+          };
+        });
+        const totEmp = child.itemsEmpaque.reduce((s, it) => s + (Number(it.costoTotal) || 0), 0);
+        const kgTot = child.itemsEmpaque.reduce((s, it) => s + (Number(it.kg) || 0), 0);
+        child.costoTotal = totEmp;
+        child.costoUnitario = kgTot > 0 ? totEmp / kgTot : 0;
+        child.aprovechamientoTotal = parentKg > 0 ? (kgTot / parentKg) * 100 : child.aprovechamientoTotal;
+        affectedEmpaquesCount++;
+
+        const cPack = packs.find((p) => p.id === child.id || normL(p.lote) === normL(child.lote));
+        if (cPack) {
+          cPack.items = child.itemsEmpaque;
+          cPack.loteKgTotal = parentKg || cPack.loteKgTotal;
+          cPack.aprovechamientoTotal = child.aprovechamientoTotal || cPack.aprovechamientoTotal;
+          updatedPackIds.add(cPack.id);
+          packsChanged = true;
+        }
+      }
+
+      queue.push(child);
+    }
+  }
+
+  // También actualizar empaques directos vinculados al mismo código de lote en packaging_store.json
+  for (const pk of packs) {
+    if (updatedPackIds.has(pk.id)) continue;
+    if (normL(pk.lote) !== normL(lot.lote)) continue;
+    const prevKg = Number(pk.kgCapturados) || 0;
+    pk.loteKgTotal = newKg;
+    pk.items = (pk.items || []).map((it) => {
+      const kg = Number(it.kg) || (Number(it.peso) || 0) * (Number(it.piezas) || 0);
+      const piezas = Number(it.piezas) || 0;
+      const costoBase = kg * (Number(lot.costoUnitario) || 0);
+      const costoTotal =
+        costoBase +
+        (Number(it.costoAdicional) || 0) +
+        (Number(it.costoEmpaque) || 0) +
+        (Number(it.costoEtiqueta) || 0);
+      return {
+        ...it,
+        kg,
+        costoBase,
+        costoTotal,
+        costoPieza: piezas > 0 ? costoTotal / piezas : 0,
+        aprovechamientoLinea: newKg > 0 ? (kg / newKg) * 100 : it.aprovechamientoLinea
+      };
+    });
+    pk.aprovechamientoTotal = newKg > 0 ? (prevKg / newKg) * 100 : pk.aprovechamientoTotal;
+    affectedEmpaquesCount++;
+    packsChanged = true;
+  }
+
   savePipelineLots(lots);
+  if (prodsChanged) saveLocalProduction(prods);
+  if (packsChanged) saveLocalPackaging(packs);
+
   return {
     success: true,
-    message: `✅ Peso post-desuerado actualizado en ${lot.lote}: ${newKg} ${lot.unidad} (Costo real ajustado: $${lot.costoUnitario.toFixed(2)}/${lot.unidad}).`,
+    affectedEmpaquesCount,
+    message: `✅ Desuerado actualizado en ${lot.lote}: ${kgAntes.toFixed(2)} → ${newKg.toFixed(2)} ${lot.unidad} (merma: ${lot.merma.toFixed(2)} ${lot.unidad} · Costo: $${prevUnit.toFixed(2)} → $${lot.costoUnitario.toFixed(2)}/${lot.unidad})${
+      affectedEmpaquesCount > 0 ? ` · ${affectedEmpaquesCount} empaque(s) recalculado(s) automáticamente.` : '.'
+    }`,
     lot
   };
 }

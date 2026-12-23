@@ -88,6 +88,10 @@ interface CostingRecordSummary {
   unidad: 'kg' | 'lt';
   cantidadInicial: number;
   saldoDisponible?: number;
+  kgAntesDesuerado?: number;
+  kgPostDesuerado?: number;
+  merma?: number;
+  fechaDesuerado?: string;
   lecheEnteraLitros?: number;
   lecheDescremadaLitros?: number;
   cremaNaturalKg?: number;
@@ -202,6 +206,9 @@ export default function CostingCorrectionTab({
   // Editor modal state
   const [editing, setEditing] = useState<CostingRecordSummary | null>(null);
   const [editQty, setEditQty] = useState<string>('');
+  const [editKgAntesDesuerado, setEditKgAntesDesuerado] = useState<string>('');
+  const [editMermaDesuerado, setEditMermaDesuerado] = useState<string>('0');
+  const [packMermaKg, setPackMermaKg] = useState<string>('');
   const [editSaldoDisp, setEditSaldoDisp] = useState<string>('');
   const [reopenLot, setReopenLot] = useState<boolean>(false);
   const [editDescLts, setEditDescLts] = useState<string>('');
@@ -422,7 +429,19 @@ export default function CostingCorrectionTab({
   const openEditor = (rec: CostingRecordSummary) => {
     setFeedback(null);
     setEditing(rec);
-    setEditQty(String(rec.cantidadInicial ?? 0));
+    const kgFinalInit = rec.cantidadInicial ?? 0;
+    const kgAntesInit =
+      rec.kgAntesDesuerado && rec.kgAntesDesuerado > 0
+        ? rec.kgAntesDesuerado
+        : kgFinalInit;
+    const mermaInit =
+      rec.merma !== undefined && rec.merma >= 0
+        ? rec.merma
+        : Math.max(0, Number((kgAntesInit - kgFinalInit).toFixed(3)));
+    setEditQty(String(kgFinalInit));
+    setEditKgAntesDesuerado(String(kgAntesInit));
+    setEditMermaDesuerado(String(mermaInit));
+    setPackMermaKg('');
     setEditSaldoDisp(String(rec.saldoDisponible ?? rec.cantidadInicial ?? 0));
     setReopenLot(false);
     setEditDescLts(String(rec.lecheDescremadaLitros ?? 0));
@@ -499,7 +518,13 @@ export default function CostingCorrectionTab({
     }
 
     if (editing.fase === 'especializacion') {
-      const baseHeredado = (editing.parentCostoUnitario || 0) * (qty || editing.cantidadInicial || 0);
+      const kgAntes =
+        parseFloat(editKgAntesDesuerado) ||
+        editing.kgAntesDesuerado ||
+        editing.cantidadInicial ||
+        qty ||
+        0;
+      const baseHeredado = (editing.parentCostoUnitario || 0) * kgAntes;
       const tot = baseHeredado + sumInsumos;
       return {
         qty,
@@ -522,7 +547,82 @@ export default function CostingCorrectionTab({
       costoTotal: sumInsumos,
       costoUnitario: qty > 0 ? sumInsumos / qty : 0
     };
-  }, [editing, isPackMode, editQty, editDescLts, editAjusteCrema, editInsumos, editPackItems]);
+  }, [editing, isPackMode, editQty, editKgAntesDesuerado, editDescLts, editAjusteCrema, editInsumos, editPackItems]);
+
+  const supportsDesuerado = Boolean(
+    editing &&
+      !isPackMode &&
+      (editing.fase === 'base' || editing.fase === 'especializacion' || editing.source === 'legacy_production')
+  );
+
+  const handleChangeKgAntesDesuerado = (val: string) => {
+    setEditKgAntesDesuerado(val);
+    const antes = parseFloat(val);
+    const merma = Math.max(0, parseFloat(editMermaDesuerado) || 0);
+    if (!Number.isNaN(antes) && antes > 0) {
+      const nextFinal = Math.max(0, Number((antes - merma).toFixed(3)));
+      setEditQty(String(nextFinal));
+    }
+  };
+
+  const handleChangeMermaDesuerado = (val: string) => {
+    setEditMermaDesuerado(val);
+    const antes = parseFloat(editKgAntesDesuerado) || editing?.kgAntesDesuerado || editing?.cantidadInicial || 0;
+    const merma = Math.max(0, parseFloat(val) || 0);
+    if (antes > 0) {
+      const nextFinal = Math.max(0, Number((antes - merma).toFixed(3)));
+      setEditQty(String(nextFinal));
+    }
+    if (!motivo.trim() && merma > 0) {
+      setMotivo(`Ajuste por desuerización (${merma} ${editing?.unidad || 'kg'} de merma)`);
+    }
+  };
+
+  const handleChangeFinalQty = (val: string) => {
+    setEditQty(val);
+    if (!supportsDesuerado) return;
+    const finalNum = parseFloat(val);
+    const antes = parseFloat(editKgAntesDesuerado) || 0;
+    if (!Number.isNaN(finalNum) && finalNum >= 0) {
+      if (antes > 0 && finalNum <= antes) {
+        setEditMermaDesuerado(String(Number((antes - finalNum).toFixed(3))));
+      } else if (finalNum > antes) {
+        setEditKgAntesDesuerado(String(finalNum));
+        setEditMermaDesuerado('0');
+      }
+    }
+  };
+
+  const handleApplyPackDesuerizacion = () => {
+    const mermaKg = parseFloat(packMermaKg) || 0;
+    if (mermaKg <= 0) return;
+    const kgEmpTot = editPackItems.reduce(
+      (s, it) => s + (parseFloat(it.peso) || 0) * (parseFloat(it.piezas) || 0),
+      0
+    );
+    if (kgEmpTot <= 0) return;
+    const currentBaseTot = editPackItems.reduce((s, it) => s + (parseFloat(it.costoBase) || 0), 0);
+    const refUnitBase =
+      editing?.parentCostoUnitario && editing.parentCostoUnitario > 0
+        ? editing.parentCostoUnitario
+        : currentBaseTot / kgEmpTot;
+    if (refUnitBase <= 0) return;
+
+    // El costo total de la pasta (kg empacados + kg perdidos por desuerado) se absorbe proporcionalmente en los kg empacados
+    const effectiveUnitBase = (refUnitBase * (kgEmpTot + mermaKg)) / kgEmpTot;
+    setEditPackItems((prev) =>
+      prev.map((it) => {
+        const kg = (parseFloat(it.peso) || 0) * (parseFloat(it.piezas) || 0);
+        return {
+          ...it,
+          costoBase: (kg * effectiveUnitBase).toFixed(4)
+        };
+      })
+    );
+    if (!motivo.trim()) {
+      setMotivo(`Ajuste de costo de empacado por desuerización (${mermaKg} kg de merma)`);
+    }
+  };
 
   const handleSyncCatalogPrices = () => {
     let updatedCount = 0;
@@ -603,6 +703,16 @@ export default function CostingCorrectionTab({
       } else {
         body.cantidadInicial = parseFloat(editQty) || 0;
         body.ajusteCrema = parseFloat(editAjusteCrema) || 0;
+        if (supportsDesuerado) {
+          const antesNum = parseFloat(editKgAntesDesuerado);
+          const mermaNum = parseFloat(editMermaDesuerado);
+          if (!Number.isNaN(antesNum) && antesNum > 0) {
+            body.kgAntesDesuerado = antesNum;
+          }
+          if (!Number.isNaN(mermaNum) && mermaNum >= 0) {
+            body.mermaDesuerado = mermaNum;
+          }
+        }
         if (editing.source === 'pipeline' && reopenLot) {
           body.reopenLot = true;
           const sNum = parseFloat(editSaldoDisp);
@@ -1162,20 +1272,117 @@ export default function CostingCorrectionTab({
               {!isPackMode && (
                 <>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-slate-50 p-4 rounded-2xl border border-slate-200">
-                    <div>
-                      <label className="block font-bold text-slate-700 mb-1">
-                        {editing.fase === 'descremado'
-                          ? 'Leche Entera Procesada (L)'
-                          : `Cantidad Obtenida (${editing.unidad})`}
-                      </label>
-                      <input
-                        type="number"
-                        step="0.01"
-                        value={editQty}
-                        onChange={(e) => setEditQty(e.target.value)}
-                        className="w-full px-3 py-2 border border-slate-300 rounded-xl font-mono font-bold bg-white"
-                      />
-                    </div>
+                    {supportsDesuerado ? (
+                      <>
+                        <div>
+                          <label className="block font-bold text-slate-700 mb-1">
+                            Peso Antes de Desuerado ({editing.unidad})
+                          </label>
+                          <input
+                            type="number"
+                            step="0.01"
+                            value={editKgAntesDesuerado}
+                            onChange={(e) => handleChangeKgAntesDesuerado(e.target.value)}
+                            className="w-full px-3 py-2 border border-slate-300 rounded-xl font-mono font-bold bg-white"
+                          />
+                          <p className="text-[10px] text-slate-500 mt-1">
+                            Peso original del lote antes de perder suero.
+                          </p>
+                        </div>
+
+                        <div>
+                          <label className="block font-bold text-amber-800 mb-1">
+                            Merma / Desuerización ({editing.unidad} perdidos)
+                          </label>
+                          <input
+                            type="number"
+                            step="0.01"
+                            min="0"
+                            value={editMermaDesuerado}
+                            onChange={(e) => handleChangeMermaDesuerado(e.target.value)}
+                            placeholder="Ej. 3"
+                            className="w-full px-3 py-2 border border-amber-300 rounded-xl font-mono font-black bg-amber-50/40 text-amber-950"
+                          />
+                          <p className="text-[10px] text-amber-700 mt-1">
+                            Escribe aquí los {editing.unidad} de suero perdidos (se restan solos).
+                          </p>
+                        </div>
+
+                        <div>
+                          <label className="block font-bold text-indigo-800 mb-1">
+                            Peso Final Real que Quedó ({editing.unidad})
+                          </label>
+                          <input
+                            type="number"
+                            step="0.01"
+                            value={editQty}
+                            onChange={(e) => handleChangeFinalQty(e.target.value)}
+                            className="w-full px-3 py-2 border border-indigo-300 rounded-xl font-mono font-black bg-white text-indigo-950"
+                          />
+                          <p className="text-[10px] text-indigo-700 mt-1">
+                            Costo total ÷ peso final = costo/{editing.unidad} real.
+                          </p>
+                        </div>
+                      </>
+                    ) : (
+                      <div>
+                        <label className="block font-bold text-slate-700 mb-1">
+                          {editing.fase === 'descremado'
+                            ? 'Leche Entera Procesada (L)'
+                            : `Cantidad Obtenida (${editing.unidad})`}
+                        </label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          value={editQty}
+                          onChange={(e) => setEditQty(e.target.value)}
+                          className="w-full px-3 py-2 border border-slate-300 rounded-xl font-mono font-bold bg-white"
+                        />
+                      </div>
+                    )}
+
+                    {/* Alerta de protección si la merma supera el 35% (evita capturar merma en Peso Final por error) */}
+                    {supportsDesuerado && (() => {
+                      const antes = parseFloat(editKgAntesDesuerado) || 0;
+                      const finalN = parseFloat(editQty) || 0;
+                      const mermaN = parseFloat(editMermaDesuerado) || 0;
+                      const pct = antes > 0 ? (mermaN / antes) * 100 : 0;
+                      if (antes <= 0 || pct <= 35) return null;
+                      const suggestedFinal = Number(Math.max(0.01, antes - finalN).toFixed(2));
+                      return (
+                        <div className="sm:col-span-3 p-3.5 rounded-2xl bg-rose-50 border border-rose-300 text-rose-900 space-y-2">
+                          <div className="flex items-start gap-2 font-black text-xs">
+                            <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                            <span>
+                              Merma inusualmente alta ({mermaN.toFixed(2)} {editing.unidad} = {pct.toFixed(1)}% del lote). El costo unitario sube a {fmtMoney(livePreview.costoUnitario)}/{editing.unidad}.
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-rose-800 pl-6">
+                            Verifica que no hayas escrito los {editing.unidad} perdidos por desuerado en <b>Peso Final Real</b>. Si en realidad se perdieron <b>{finalN.toFixed(2)} {editing.unidad}</b> de suero y quedaron <b>{suggestedFinal} {editing.unidad}</b> de queso, corrígelo con un clic:
+                          </p>
+                          {finalN > 0 && finalN < antes * 0.5 && (
+                            <div className="pl-6">
+                              <button
+                                type="button"
+                                onClick={() => handleChangeMermaDesuerado(String(finalN))}
+                                className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-black shadow-2xs"
+                              >
+                                Corregir ahora: Merma = {finalN.toFixed(2)} {editing.unidad} → Peso Final = {suggestedFinal} {editing.unidad}
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
+
+                    {supportsDesuerado && editing.childrenCount > 0 && cascadeChildren && (
+                      <div className="sm:col-span-3 p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-[11px] flex items-center gap-2">
+                        <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                        <span>
+                          <b>Impacto automático en Empaque:</b> al guardar, el nuevo costo ({fmtMoney(livePreview.costoUnitario)}/{editing.unidad}) recalculará en cascada el Costo Base y el $/Pieza de los <b>{editing.childrenCount} lote(s) hijo(s)</b> vinculados.
+                        </span>
+                      </div>
+                    )}
 
                     {editing.fase === 'descremado' && (
                       <>
@@ -1469,7 +1676,7 @@ export default function CostingCorrectionTab({
                     <div>
                       <h5 className="font-black text-slate-900 text-sm">Presentaciones Empacadas</h5>
                       <p className="text-[11px] text-slate-500">
-                        Ajusta piezas, peso o componentes de costo (base, adicional, empaque, etiqueta).
+                        Ajusta piezas, peso, desuerización o componentes de costo (base, adicional, empaque, etiqueta).
                       </p>
                     </div>
                     {editing.parentCostoUnitario && editing.parentCostoUnitario > 0 && (
@@ -1482,6 +1689,35 @@ export default function CostingCorrectionTab({
                         Recalcular Base desde Padre ({fmtMoney(editing.parentCostoUnitario)}/kg)
                       </button>
                     )}
+                  </div>
+
+                  {/* Calculadora de Merma por Desuerización directa en Empaque */}
+                  <div className="p-3 rounded-2xl bg-amber-50 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                    <div className="text-[11px] text-amber-950">
+                      <div className="font-black">Aplicar merma por desuerización al costo del empacado</div>
+                      <div className="text-amber-800/90">
+                        Absorbe los kg de suero perdidos proporcionalmente en el <b>Costo Base</b> y <b>$/Pieza</b> de las presentaciones empacadas (sin perder piezas).
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        value={packMermaKg}
+                        onChange={(e) => setPackMermaKg(e.target.value)}
+                        placeholder="Kg merma (ej. 3)"
+                        className="w-32 px-2.5 py-1.5 bg-white border border-amber-300 rounded-xl font-mono font-bold text-xs text-right"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleApplyPackDesuerizacion}
+                        disabled={!(parseFloat(packMermaKg) > 0)}
+                        className="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white rounded-xl text-xs font-black whitespace-nowrap"
+                      >
+                        Prorratear al Empaque
+                      </button>
+                    </div>
                   </div>
 
                   <div className="overflow-x-auto border border-slate-200 rounded-2xl">

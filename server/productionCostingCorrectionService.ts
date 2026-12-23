@@ -68,6 +68,10 @@ export interface CostingRecordSummary {
   unidad: 'kg' | 'lt';
   cantidadInicial: number;
   saldoDisponible?: number;
+  kgAntesDesuerado?: number;
+  kgPostDesuerado?: number;
+  merma?: number;
+  fechaDesuerado?: string;
   lecheEnteraLitros?: number;
   lecheDescremadaLitros?: number;
   cremaNaturalKg?: number;
@@ -94,6 +98,8 @@ export interface ApplyCostingCorrectionPayload {
   motivo: string;
   usuario?: string;
   cantidadInicial?: number;
+  kgAntesDesuerado?: number;
+  mermaDesuerado?: number;
   saldoDisponible?: number;
   reopenLot?: boolean;
   lecheDescremadaLitros?: number;
@@ -624,6 +630,10 @@ export function listCostingRecords(): {
       unidad: lot.unidad || 'kg',
       cantidadInicial: Number(lot.cantidadInicial) || 0,
       saldoDisponible: Number(lot.saldoDisponible) || 0,
+      kgAntesDesuerado: lot.kgAntesDesuerado !== undefined ? Number(lot.kgAntesDesuerado) : undefined,
+      kgPostDesuerado: lot.kgPostDesuerado !== undefined ? Number(lot.kgPostDesuerado) : undefined,
+      merma: lot.merma !== undefined ? Number(lot.merma) : undefined,
+      fechaDesuerado: lot.fechaDesuerado,
       lecheEnteraLitros: lot.lecheEnteraLitros,
       lecheDescremadaLitros: lot.lecheDescremadaLitros,
       cremaNaturalKg: lot.cremaNaturalKg,
@@ -893,6 +903,7 @@ function recalculatePipelineChildren(
         child.costoTotal = costoBaseHeredado + costoAdicionales;
         child.costoUnitario = child.cantidadInicial > 0 ? child.costoTotal / child.cantidadInicial : 0;
       } else if (child.fase === 'empaque' && child.itemsEmpaque && child.itemsEmpaque.length > 0) {
+        const parentKg = Number(currParent.cantidadInicial) || 0;
         child.itemsEmpaque = child.itemsEmpaque.map((it) => {
           const kg = Number(it.kg) || (Number(it.peso) || 0) * (Number(it.piezas) || 0);
           const piezas = Number(it.piezas) || 0;
@@ -903,18 +914,21 @@ function recalculatePipelineChildren(
             (Number(it.costoEmpaque) || 0) +
             (Number(it.costoEtiqueta) || 0);
           const costoPieza = piezas > 0 ? costoTotal / piezas : 0;
+          const aprovechamientoLinea = parentKg > 0 ? (kg / parentKg) * 100 : it.aprovechamientoLinea;
           return {
             ...it,
             kg,
             costoBase,
             costoTotal,
-            costoPieza
+            costoPieza,
+            aprovechamientoLinea
           };
         });
         const totEmp = child.itemsEmpaque.reduce((s, it) => s + (Number(it.costoTotal) || 0), 0);
         const kgTot = child.itemsEmpaque.reduce((s, it) => s + (Number(it.kg) || 0), 0);
         child.costoTotal = totEmp;
         child.costoUnitario = kgTot > 0 ? totEmp / kgTot : 0;
+        child.aprovechamientoTotal = parentKg > 0 ? (kgTot / parentKg) * 100 : child.aprovechamientoTotal;
       }
 
       const prodMatch = prods.find((p) => p.id === child.id || p.lote === child.lote);
@@ -927,6 +941,12 @@ function recalculatePipelineChildren(
       const packMatch = packs.find((p) => p.id === child.id || p.lote === child.lote);
       if (packMatch && child.fase === 'empaque' && child.itemsEmpaque) {
         packMatch.items = child.itemsEmpaque;
+        if (Number(currParent.cantidadInicial) > 0) {
+          packMatch.loteKgTotal = Number(currParent.cantidadInicial);
+        }
+        if (child.aprovechamientoTotal !== undefined) {
+          packMatch.aprovechamientoTotal = child.aprovechamientoTotal;
+        }
       }
 
       // Actualizar en Google Sheets en segundo plano
@@ -951,6 +971,65 @@ function recalculatePipelineChildren(
 
       queue.push(child);
     }
+  }
+
+  // También recalcular empaques directos en packaging_store.json vinculados al lote padre si no estaban en pipeline_lots
+  const visitedLotCodes = new Set(
+    [parentLot, ...allLots.filter((l) => visited.has(l.id))].map((l) => normStr(l.lote))
+  );
+  const alreadyRecalcIds = new Set(recalculated.map((r) => r.lotId));
+  for (const pk of packs) {
+    if (alreadyRecalcIds.has(pk.id)) continue;
+    if (!visitedLotCodes.has(normStr(pk.lote))) continue;
+    const refLot =
+      allLots.find((l) => l.fase !== 'empaque' && normStr(l.lote) === normStr(pk.lote)) || parentLot;
+    const prevTot = (pk.items || []).reduce((s, it) => s + (Number(it.costoTotal) || 0), 0);
+    const prevKg = Number(pk.kgCapturados) || 0;
+    const prevUnit = prevKg > 0 ? prevTot / prevKg : 0;
+    const parentKg = Number(refLot.cantidadInicial) || 0;
+    const parentUnit = Number(refLot.costoUnitario) || 0;
+
+    pk.loteKgTotal = parentKg || pk.loteKgTotal;
+    pk.items = (pk.items || []).map((it) => {
+      const kg = Number(it.kg) || (Number(it.peso) || 0) * (Number(it.piezas) || 0);
+      const piezas = Number(it.piezas) || 0;
+      const costoBase = kg * parentUnit;
+      const costoTotal =
+        costoBase +
+        (Number(it.costoAdicional) || 0) +
+        (Number(it.costoEmpaque) || 0) +
+        (Number(it.costoEtiqueta) || 0);
+      return {
+        ...it,
+        kg,
+        costoBase,
+        costoTotal,
+        costoPieza: piezas > 0 ? costoTotal / piezas : 0,
+        aprovechamientoLinea: parentKg > 0 ? (kg / parentKg) * 100 : it.aprovechamientoLinea
+      };
+    });
+    pk.aprovechamientoTotal = parentKg > 0 ? (prevKg / parentKg) * 100 : pk.aprovechamientoTotal;
+    const newTot = pk.items.reduce((s, it) => s + (Number(it.costoTotal) || 0), 0);
+    const newUnit = prevKg > 0 ? newTot / prevKg : 0;
+
+    syncCorrectedBatchToProductionAndEmpaqueSheets({
+      lote: pk.lote,
+      fase: 'empaque_directo',
+      cantidadInicial: prevKg,
+      costoTotal: newTot,
+      costoUnitario: newUnit,
+      ajusteCrema: 0,
+      itemsEmpaque: pk.items,
+      parentCostoUnitario: parentUnit
+    }).catch(() => {});
+
+    recalculated.push({
+      lotId: pk.id,
+      lote: pk.lote,
+      fase: 'empaque_directo',
+      costoUnitarioAnterior: prevUnit,
+      costoUnitarioNuevo: newUnit
+    });
   }
 
   return recalculated;
@@ -1212,13 +1291,46 @@ export async function applyCostingCorrection(payload: ApplyCostingCorrectionPayl
       };
     }
 
-    const newQty = payload.cantidadInicial !== undefined ? Number(payload.cantidadInicial) : cantidadAnterior;
+    const kgAntesBase =
+      payload.kgAntesDesuerado !== undefined && Number(payload.kgAntesDesuerado) > 0
+        ? Number(payload.kgAntesDesuerado)
+        : Number(target.kgAntesDesuerado) || cantidadAnterior;
+
+    let newQty = payload.cantidadInicial !== undefined ? Number(payload.cantidadInicial) : cantidadAnterior;
+    if (
+      (target.fase === 'base' || target.fase === 'especializacion') &&
+      payload.mermaDesuerado !== undefined &&
+      payload.cantidadInicial === undefined
+    ) {
+      const mVal = Math.max(0, Number(payload.mermaDesuerado) || 0);
+      newQty = Number((kgAntesBase - mVal).toFixed(3));
+    }
     if (newQty <= 0) {
-      return { success: false, message: 'La cantidad obtenida debe ser mayor a 0.' };
+      return {
+        success: false,
+        message: 'La cantidad final obtenida debe ser mayor a 0 (verifica que la merma por desuerado no supere el peso original).'
+      };
     }
 
     const prevUsed = Math.max(0, cantidadAnterior - (Number(target.saldoDisponible) || 0));
     target.cantidadInicial = newQty;
+
+    // Registrar trazabilidad limpia de desuerado (peso antes, merma y peso final real)
+    if (
+      (target.fase === 'base' || target.fase === 'especializacion') &&
+      (payload.kgAntesDesuerado !== undefined ||
+        payload.mermaDesuerado !== undefined ||
+        target.kgAntesDesuerado !== undefined ||
+        newQty < kgAntesBase)
+    ) {
+      const effectiveKgAntes = Math.max(kgAntesBase, newQty);
+      target.kgAntesDesuerado = Number(effectiveKgAntes.toFixed(3));
+      target.kgPostDesuerado = Number(newQty.toFixed(3));
+      target.merma = Number(Math.max(0, effectiveKgAntes - newQty).toFixed(3));
+      if (target.merma > 0) {
+        target.fechaDesuerado = target.fechaDesuerado || new Date().toISOString().slice(0, 10);
+      }
+    }
 
     let reabierto = false;
     if (payload.saldoDisponible !== undefined && Number(payload.saldoDisponible) >= 0) {
