@@ -191,6 +191,21 @@ import {
   appendUnregisteredClientReportToSheet,
   VALID_DAYS
 } from './server/customerServiceService.ts';
+import {
+  loadLocalOdooCatalog,
+  syncOdooMasterCatalog,
+  updateCatalogBridgeMapping
+} from './server/odooCatalogSyncService.ts';
+import {
+  loadLocalQuotations,
+  loadSyncMeta,
+  createPurchaseQuotation,
+  approveQuotationToPurchase,
+  cancelPurchaseQuotation,
+  pushAppPurchasesToOdoo,
+  syncPurchasesAndQuotationsFromOdoo,
+  completePurchaseLotReception
+} from './server/odooPurchasesSyncService.ts';
 
 const PAYROLLS_FILE = 'payrolls_store.json';
 
@@ -1074,12 +1089,39 @@ async function startServer() {
     console.log('[Cron Diario 03:30 AM MX] Sincronizando catálogo de productos lácteos desde Odoo hacia Google Sheets...');
     try {
       const res = await syncProductsToGoogleSheet();
+      await syncOdooMasterCatalog({ syncToSheet: true }).catch(() => {});
       invalidateForecastCache();
       console.log(`[Cron Diario] Catálogo de productos sincronizado con éxito: ${res.count} productos en pestaña Catalogo_Productos.`);
     } catch (err: any) {
       console.error('[Cron Diario] Error en sincronización diaria de productos:', err.message);
     }
   }, { timezone: 'America/Mexico_City' });
+
+  // Cron cada 5 minutos: Sincronización incremental bidireccional de Cotizaciones y Compras desde Odoo (write_date delta)
+  cron.schedule('*/5 * * * *', async () => {
+    try {
+      await syncPurchasesAndQuotationsFromOdoo({ incremental: true, syncToSheet: true });
+    } catch (err: any) {
+      console.warn('[Cron Sync Odoo PO 5m] Aviso:', err?.message);
+    }
+  }, { timezone: 'America/Mexico_City' });
+
+  // Cron cada 15 minutos: Refresco de Catálogo Maestro Odoo y existencias reales WH/Stock (ID 8)
+  cron.schedule('*/15 * * * *', async () => {
+    try {
+      await syncOdooMasterCatalog({ syncToSheet: false });
+    } catch (err: any) {
+      console.warn('[Cron Sync Catálogo Odoo 15m] Aviso:', err?.message);
+    }
+  }, { timezone: 'America/Mexico_City' });
+
+  // Precarga inicial del Catálogo Maestro Odoo y Cotizaciones/Compras tras arranque del servidor
+  setTimeout(() => {
+    syncOdooMasterCatalog({ syncToSheet: false })
+      .then(() => syncPurchasesAndQuotationsFromOdoo({ incremental: true, daysBack: 60, syncToSheet: false }))
+      .then((r) => console.log(`[odooPurchasesSync] Precarga inicial lista: ${r.message}`))
+      .catch((err: any) => console.warn('[odooPurchasesSync] Aviso precarga inicial:', err?.message));
+  }, 12000);
 
   // Automated Daily Cron at 3:40 AM (Madrugada hora México): Sincronización del catálogo de clientes de Odoo a Google Sheets
   cron.schedule('40 3 * * *', async () => {
@@ -3344,10 +3386,192 @@ async function startServer() {
 
   app.post('/api/production/purchases', requireAuth, async (req: AuthRequest, res) => {
     try {
-      const role = await getUserRole(req.user!.uid);
+      const actor = await resolveRouteActor(req);
+      const role = actor.role !== 'user' ? actor.role : await getUserRole(req.user!.uid);
       const isAllowed = ['admin', 'gerencia', 'supervisor_produccion', 'produccion'].includes(role);
       if (!isAllowed) return res.status(403).json({ error: "Forbidden" });
-      const result = await recordPurchase(req.body);
+      const result: any = await recordPurchase(req.body);
+      if (result.success && Array.isArray(result.purchases) && result.purchases.length > 0 && req.body?.syncToOdoo !== false) {
+        try {
+          const odooSync = await pushAppPurchasesToOdoo({
+            purchases: result.purchases,
+            proveedor: req.body?.proveedor || result.purchases[0]?.proveedor || '',
+            odooPartnerId: req.body?.odooPartnerId,
+            folio: req.body?.folio,
+            notas: req.body?.notas,
+            receiveInWHStock: req.body?.receiveInWHStock !== false
+          });
+          result.odooSync = odooSync;
+          result.message = `${result.message} | Odoo: ${odooSync.message}`;
+        } catch (odooErr: any) {
+          result.odooSync = { synced: false, message: `Aviso Odoo: ${odooErr?.message || String(odooErr)}` };
+        }
+      }
+      res.json(result);
+    } catch (err: any) {
+      res.status(500).json({ success: false, message: err.message });
+    }
+  });
+
+  // ==========================================
+  // INTEGRACIÓN BIDIRECCIONAL ODOO <-> GOOGLE SHEETS <-> APP
+  // (Catálogo Maestro desde Odoo + Cotizaciones de Compra + Compras + WH/Stock)
+  // ==========================================
+  const canUsePurchasesSync = (r: string) =>
+    ['admin', 'gerencia', 'supervisor_produccion', 'produccion'].includes(r);
+  const canApproveQuotations = (r: string) =>
+    ['admin', 'gerencia'].includes(r);
+
+  app.get('/api/odoo-sync/catalog', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const actor = await resolveRouteActor(req);
+      const role = actor.role !== 'user' ? actor.role : await getUserRole(req.user!.uid);
+      if (!canUsePurchasesSync(role)) return res.status(403).json({ error: 'Forbidden' });
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        success: true,
+        catalog: loadLocalOdooCatalog(),
+        meta: loadSyncMeta()
+      });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err.message });
+    }
+  });
+
+  app.post('/api/odoo-sync/catalog/refresh', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const actor = await resolveRouteActor(req);
+      const role = actor.role !== 'user' ? actor.role : await getUserRole(req.user!.uid);
+      if (!canUsePurchasesSync(role)) return res.status(403).json({ error: 'Forbidden' });
+      const result = await syncOdooMasterCatalog({ syncToSheet: true });
+      res.json({ ...result, meta: loadSyncMeta() });
+    } catch (err: any) {
+      res.status(500).json({ success: false, message: err.message });
+    }
+  });
+
+  app.patch('/api/odoo-sync/catalog/mapping', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const actor = await resolveRouteActor(req);
+      const role = actor.role !== 'user' ? actor.role : await getUserRole(req.user!.uid);
+      if (!canApproveQuotations(role)) {
+        return res.status(403).json({ error: 'Solo Gerencia o Administración pueden ajustar mapeos puente del catálogo.' });
+      }
+      const result = await updateCatalogBridgeMapping(req.body || {});
+      res.json(result);
+    } catch (err: any) {
+      res.status(500).json({ success: false, message: err.message });
+    }
+  });
+
+  app.get('/api/odoo-sync/quotations', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const actor = await resolveRouteActor(req);
+      const role = actor.role !== 'user' ? actor.role : await getUserRole(req.user!.uid);
+      if (!canUsePurchasesSync(role)) return res.status(403).json({ error: 'Forbidden' });
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        success: true,
+        quotations: loadLocalQuotations(),
+        meta: loadSyncMeta()
+      });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err.message });
+    }
+  });
+
+  app.post('/api/odoo-sync/quotations', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const actor = await resolveRouteActor(req);
+      const role = actor.role !== 'user' ? actor.role : await getUserRole(req.user!.uid);
+      if (!canUsePurchasesSync(role)) return res.status(403).json({ error: 'Forbidden' });
+      const result = await createPurchaseQuotation({
+        ...(req.body || {}),
+        creadoPor: actor.username || req.body?.creadoPor || 'Compras'
+      });
+      if (!result.success) return res.status(400).json(result);
+      res.json(result);
+    } catch (err: any) {
+      res.status(500).json({ success: false, message: err.message });
+    }
+  });
+
+  app.post('/api/odoo-sync/quotations/:id/approve', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const actor = await resolveRouteActor(req);
+      const role = actor.role !== 'user' ? actor.role : await getUserRole(req.user!.uid);
+      if (!canApproveQuotations(role)) {
+        return res.status(403).json({ error: 'Solo Gerencia o Administración pueden aprobar y confirmar cotizaciones hacia Odoo.' });
+      }
+      const result = await approveQuotationToPurchase({
+        ...(req.body || {}),
+        quotationId: req.params.id,
+        aprobadoPor: actor.username || 'Gerencia'
+      });
+      if (!result.success) return res.status(400).json(result);
+      res.json(result);
+    } catch (err: any) {
+      res.status(500).json({ success: false, message: err.message });
+    }
+  });
+
+  app.post('/api/odoo-sync/quotations/:id/cancel', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const actor = await resolveRouteActor(req);
+      const role = actor.role !== 'user' ? actor.role : await getUserRole(req.user!.uid);
+      if (!canApproveQuotations(role)) {
+        return res.status(403).json({ error: 'Solo Gerencia o Administración pueden cancelar cotizaciones.' });
+      }
+      const result = await cancelPurchaseQuotation({
+        quotationId: req.params.id,
+        usuario: actor.username || 'Gerencia'
+      });
+      if (!result.success) return res.status(400).json(result);
+      res.json(result);
+    } catch (err: any) {
+      res.status(500).json({ success: false, message: err.message });
+    }
+  });
+
+  app.post('/api/odoo-sync/purchases/sync', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const actor = await resolveRouteActor(req);
+      const role = actor.role !== 'user' ? actor.role : await getUserRole(req.user!.uid);
+      if (!canUsePurchasesSync(role)) return res.status(403).json({ error: 'Forbidden' });
+      const full = req.body?.full === true;
+      const catRes = await syncOdooMasterCatalog({ syncToSheet: full });
+      const poRes = await syncPurchasesAndQuotationsFromOdoo({
+        incremental: !full,
+        daysBack: Number(req.body?.daysBack) || 90,
+        syncToSheet: true
+      });
+      res.json({
+        success: true,
+        message: `${poRes.message}`,
+        catalogCount: catRes.catalog.products.length,
+        ...poRes,
+        catalog: catRes.catalog,
+        quotations: loadLocalQuotations(),
+        purchases: loadLocalPurchases(),
+        meta: loadSyncMeta()
+      });
+    } catch (err: any) {
+      res.status(500).json({ success: false, message: err.message });
+    }
+  });
+
+  app.post('/api/odoo-sync/purchases/:purchaseId/complete-lot', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const actor = await resolveRouteActor(req);
+      const role = actor.role !== 'user' ? actor.role : await getUserRole(req.user!.uid);
+      if (!canUsePurchasesSync(role)) return res.status(403).json({ error: 'Forbidden' });
+      const result = await completePurchaseLotReception({
+        purchaseId: req.params.purchaseId,
+        loteOrigen: req.body?.loteOrigen,
+        fechaCaducidad: req.body?.fechaCaducidad,
+        usuario: actor.username || 'Planta'
+      });
+      if (!result.success) return res.status(400).json(result);
       res.json(result);
     } catch (err: any) {
       res.status(500).json({ success: false, message: err.message });

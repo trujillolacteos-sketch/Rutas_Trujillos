@@ -27,9 +27,17 @@ import {
   Calculator,
   Info,
   ListPlus,
-  ClipboardList
+  ClipboardList,
+  ArrowRightLeft,
+  Database
 } from 'lucide-react';
 import { AppState } from '../types';
+import OdooQuotationsAndSyncPanel, {
+  OdooCatalogProduct,
+  OdooSupplier,
+  OdooSupplierPrice,
+  PurchaseQuotation
+} from './OdooQuotationsAndSyncPanel';
 
 interface IngredientItem {
   name: string;
@@ -66,6 +74,11 @@ interface PurchaseRecord {
   costoUnitarioBase: number;
   costoAnteriorBase?: number;
   notas?: string;
+  folioOdoo?: string;
+  odooPoId?: number;
+  odooSynced?: boolean;
+  origen?: 'APP' | 'ODOO';
+  estadoLote?: 'COMPLETO' | 'PENDIENTE_LOTE';
 }
 
 // In-memory line item for an invoice being captured
@@ -103,9 +116,24 @@ export default function PurchasesView({
   const canAccessSheets = role === 'admin' || role === 'gerencia' || user?.role === 'admin' || user?.role === 'gerencia';
   const todayStr = new Date().toISOString().slice(0, 10);
 
-  const [activeTab, setActiveTab] = useState<'register' | 'catalog' | 'history'>('register');
+  const [activeTab, setActiveTab] = useState<'register' | 'quotations' | 'odoo_catalog' | 'catalog' | 'history'>('register');
   const [ingredients, setIngredients] = useState<IngredientItem[]>([]);
   const [purchases, setPurchases] = useState<PurchaseRecord[]>([]);
+  const [odooCatalogProducts, setOdooCatalogProducts] = useState<OdooCatalogProduct[]>([]);
+  const [odooSuppliers, setOdooSuppliers] = useState<OdooSupplier[]>([]);
+  const [odooSupplierPrices, setOdooSupplierPrices] = useState<OdooSupplierPrice[]>([]);
+  const [odooQuotations, setOdooQuotations] = useState<PurchaseQuotation[]>([]);
+  const [syncMeta, setSyncMeta] = useState<{ lastSyncAt?: string | null; lastSyncSummary?: string | null } | null>(null);
+  const [syncingOdoo, setSyncingOdoo] = useState(false);
+
+  const authHeaders = useMemo(
+    () => ({
+      'Content-Type': 'application/json',
+      'X-Username': user?.username || '',
+      'X-User-Role': role || user?.role || ''
+    }),
+    [user?.username, role, user?.role]
+  );
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [savingCatalog, setSavingCatalog] = useState(false);
@@ -169,13 +197,34 @@ export default function PurchasesView({
   const loadData = async () => {
     try {
       setLoading(true);
-      const [cfgRes, purRes] = await Promise.all([
+      const readHeaders = {
+        'X-Username': user?.username || '',
+        'X-User-Role': role || user?.role || ''
+      };
+      const [cfgRes, purRes, catRes, quotRes] = await Promise.all([
         apiFetch('/api/production/config'),
-        apiFetch('/api/production/purchases')
+        apiFetch('/api/production/purchases'),
+        apiFetch('/api/odoo-sync/catalog', { headers: readHeaders }).catch(() => null),
+        apiFetch('/api/odoo-sync/quotations', { headers: readHeaders }).catch(() => null)
       ]);
 
       const cfgData = await cfgRes.json();
       const purData = await purRes.json();
+
+      if (catRes && catRes.ok) {
+        const cJson = await catRes.json();
+        if (cJson?.catalog) {
+          setOdooCatalogProducts(cJson.catalog.products || []);
+          setOdooSuppliers(cJson.catalog.suppliers || []);
+          setOdooSupplierPrices(cJson.catalog.supplierPrices || []);
+        }
+        if (cJson?.meta) setSyncMeta(cJson.meta);
+      }
+      if (quotRes && quotRes.ok) {
+        const qJson = await quotRes.json();
+        if (Array.isArray(qJson?.quotations)) setOdooQuotations(qJson.quotations);
+        if (qJson?.meta) setSyncMeta(qJson.meta);
+      }
 
       const items = cfgData.ingredients || [];
       setIngredients(items);
@@ -458,7 +507,7 @@ export default function PurchasesView({
 
       const res = await apiFetch('/api/production/purchases', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: authHeaders,
         body: JSON.stringify(payload)
       });
 
@@ -609,6 +658,40 @@ export default function PurchasesView({
     );
   }, [purchases, historySearch]);
 
+  const handleSyncOdooNow = async (full = false) => {
+    setSyncingOdoo(true);
+    setErrorMessage(null);
+    setSuccessMessage(null);
+    try {
+      const res = await apiFetch('/api/odoo-sync/purchases/sync', {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ full, daysBack: 90 })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        setErrorMessage(data?.message || data?.error || 'Error sincronizando con Odoo.');
+      } else {
+        setSuccessMessage(data.message);
+        await loadData();
+      }
+    } catch (err: any) {
+      setErrorMessage(err?.message || 'Error de conexión con Odoo.');
+    } finally {
+      setSyncingOdoo(false);
+    }
+  };
+
+  const openQuotationsCount = useMemo(
+    () => odooQuotations.filter((q) => ['BORRADOR', 'ENVIADA', 'APROBADA'].includes(q.estado)).length,
+    [odooQuotations]
+  );
+
+  const pendingLotPurchases = useMemo(
+    () => purchases.filter((p) => p.estadoLote === 'PENDIENTE_LOTE' || (!p.loteOrigen && p.origen === 'ODOO')),
+    [purchases]
+  );
+
   return (
     <div className="space-y-6">
       {/* Top Header Card */}
@@ -618,19 +701,31 @@ export default function PurchasesView({
             <ShoppingCart className="w-6 h-6" />
           </div>
           <div>
-            <div className="flex items-center gap-2">
-              <h2 className="text-xl font-bold text-slate-900">Compras e Insumos</h2>
-              <span className="text-[11px] font-bold bg-emerald-50 text-emerald-700 px-2 py-0.5 rounded-full border border-emerald-200 flex items-center gap-1">
-                <CheckCircle2 className="w-3 h-3" /> Sheets Conectado
+            <div className="flex items-center gap-2 flex-wrap">
+              <h2 className="text-xl font-bold text-slate-900">Compras, Cotizaciones e Insumos</h2>
+              <span className="text-[11px] font-bold bg-indigo-50 text-indigo-700 px-2 py-0.5 rounded-full border border-indigo-200 flex items-center gap-1">
+                <ArrowRightLeft className="w-3 h-3" /> Odoo ⇄ Sheets ⇄ App (WH/Stock)
               </span>
             </div>
             <p className="text-sm text-slate-500">
-              Captura de facturas multi-línea con desglose automático de costo por empaque y unidad base
+              {syncMeta?.lastSyncAt
+                ? `Última sync Odoo: ${new Date(syncMeta.lastSyncAt).toLocaleString('es-MX', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}${syncMeta.lastSyncSummary ? ` · ${syncMeta.lastSyncSummary}` : ''}`
+                : 'Catálogo maestro desde Odoo, cotizaciones de compra y entradas automáticas a WH/Stock'}
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-2 shrink-0 flex-wrap">
+          <button
+            onClick={() => handleSyncOdooNow(false)}
+            disabled={syncingOdoo}
+            className="flex items-center gap-1.5 px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white rounded-xl text-xs font-black transition-colors shadow-sm"
+            title="Sincronizar cotizaciones, compras y existencias WH/Stock con Odoo y Google Sheets"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${syncingOdoo ? 'animate-spin' : ''}`} />
+            <span>{syncingOdoo ? 'Sincronizando Odoo...' : 'Sincronizar Odoo ⇄ Sheets'}</span>
+          </button>
+
           <button
             onClick={loadData}
             disabled={loading}
@@ -692,7 +787,36 @@ export default function PurchasesView({
           }`}
         >
           <ListPlus className="w-4 h-4" />
-          <span>1. Factura Multi-Línea ({invoiceLines.length} en proceso)</span>
+          <span>1. Registrar Compra ({invoiceLines.length})</span>
+        </button>
+
+        <button
+          onClick={() => setActiveTab('quotations')}
+          className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-bold transition-all shrink-0 ${
+            activeTab === 'quotations'
+              ? 'bg-indigo-600 text-white shadow-sm'
+              : 'text-indigo-700 hover:bg-indigo-50 bg-white border border-indigo-200'
+          }`}
+        >
+          <ArrowRightLeft className="w-4 h-4" />
+          <span>2. Cotizaciones Odoo ({openQuotationsCount})</span>
+          {pendingLotPurchases.length > 0 && (
+            <span className="px-1.5 py-0.5 rounded-full text-[10px] font-black bg-amber-500 text-white">
+              +{pendingLotPurchases.length} lote
+            </span>
+          )}
+        </button>
+
+        <button
+          onClick={() => setActiveTab('odoo_catalog')}
+          className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-bold transition-all shrink-0 ${
+            activeTab === 'odoo_catalog'
+              ? 'bg-indigo-600 text-white shadow-sm'
+              : 'text-slate-700 hover:bg-slate-100 bg-white border border-slate-200'
+          }`}
+        >
+          <Database className="w-4 h-4" />
+          <span>3. Catálogo Odoo WH ({odooCatalogProducts.length})</span>
         </button>
 
         <button
@@ -704,7 +828,7 @@ export default function PurchasesView({
           }`}
         >
           <Layers className="w-4 h-4" />
-          <span>2. Hoja Costos en Google Sheets ({ingredients.length})</span>
+          <span>4. Costos Sheets ({ingredients.length})</span>
         </button>
 
         <button
@@ -716,9 +840,23 @@ export default function PurchasesView({
           }`}
         >
           <Receipt className="w-4 h-4" />
-          <span>3. Historial de Compras ({purchases.length})</span>
+          <span>5. Historial Compras ({purchases.length})</span>
         </button>
       </div>
+
+      {(activeTab === 'quotations' || activeTab === 'odoo_catalog') && (
+        <OdooQuotationsAndSyncPanel
+          mode={activeTab === 'quotations' ? 'quotations' : 'odoo_catalog'}
+          catalogProducts={odooCatalogProducts}
+          suppliers={odooSuppliers}
+          supplierPrices={odooSupplierPrices}
+          quotations={odooQuotations}
+          pendingLotPurchases={pendingLotPurchases}
+          canApprove={canAccessSheets}
+          authHeaders={authHeaders}
+          onReloadAll={loadData}
+        />
+      )}
 
       {/* ========================================================================= */}
       {/* TAB 1: REGISTRAR COMPRA MULTI-LÍNEA POR FACTURA */}
@@ -757,15 +895,21 @@ export default function PurchasesView({
               </div>
 
               <div>
-                <label className="text-xs font-semibold text-slate-600 block mb-1">Proveedor General de la Factura</label>
+                <label className="text-xs font-semibold text-slate-600 block mb-1">Proveedor General de la Factura (Odoo)</label>
                 <input
                   type="text"
+                  list="odoo-suppliers-datalist"
                   required
-                  placeholder="Ej. TASSA, Suintar, etc."
+                  placeholder="Ej. EL SABINO, Impulsora Dalso, TASSA..."
                   value={proveedor}
                   onChange={e => setProveedor(e.target.value)}
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium focus:ring-2 focus:ring-emerald-500 focus:bg-white"
                 />
+                <datalist id="odoo-suppliers-datalist">
+                  {odooSuppliers.map(s => (
+                    <option key={s.odooPartnerId} value={s.name} />
+                  ))}
+                </datalist>
               </div>
 
               <div>
@@ -841,22 +985,29 @@ export default function PurchasesView({
               {/* Item Selection (Without showing "Costo actual") */}
               <div>
                 <div className="flex items-center justify-between mb-1">
-                  <label className="text-xs font-bold text-slate-700">Insumo o Empaque de esta Línea</label>
-                  <button
-                    type="button"
-                    onClick={() => setShowAddCatalogModal(true)}
-                    className="text-xs text-emerald-600 hover:text-emerald-800 font-bold flex items-center gap-1"
-                  >
-                    <Plus className="w-3 h-3" /> + Crear Nuevo Insumo
-                  </button>
+                  <label className="text-xs font-bold text-slate-700">Insumo o Producto de esta Línea</label>
+                  <span className="text-[11px] text-indigo-700 font-bold">
+                    Dueño del catálogo: Odoo (sincroniza altas desde Odoo)
+                  </span>
                 </div>
                 <select
                   value={selectedItemName}
                   onChange={e => handleItemSelect(e.target.value)}
                   className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-bold text-slate-800 focus:ring-2 focus:ring-emerald-500 focus:bg-white"
                 >
-                  <option value="">-- Selecciona el insumo o empaque --</option>
-                  <optgroup label="Materias Primas / Ingredientes">
+                  <option value="">-- Selecciona el insumo o producto --</option>
+                  {odooCatalogProducts.length > 0 && (
+                    <optgroup label={`Catálogo Oficial de Odoo (${odooCatalogProducts.length})`}>
+                      {odooCatalogProducts
+                        .filter(p => p.purchaseOk)
+                        .map(p => (
+                          <option key={`odoo-${p.odooProductId}`} value={p.name}>
+                            [Odoo #{p.odooProductId}] {p.name} ({p.uomPoName || p.uomName} · WH: {p.stockWH})
+                          </option>
+                        ))}
+                    </optgroup>
+                  )}
+                  <optgroup label="Materias Primas / Ingredientes (Recetas actuales)">
                     {ingredients
                       .filter(i => i.isIngredient)
                       .map(i => (
@@ -865,7 +1016,7 @@ export default function PurchasesView({
                         </option>
                       ))}
                   </optgroup>
-                  <optgroup label="Empaques y Etiquetas">
+                  <optgroup label="Empaques y Etiquetas (Recetas actuales)">
                     {ingredients
                       .filter(i => !i.isIngredient)
                       .map(i => (

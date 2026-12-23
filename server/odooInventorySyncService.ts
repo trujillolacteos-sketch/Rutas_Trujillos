@@ -1,4 +1,5 @@
 import { executeKw } from './odoo.ts';
+import { resolveOdooProductForAppItem, appendOdooSyncAuditRow } from './odooCatalogSyncService.ts';
 
 export const VIRTUAL_PRODUCTION_LOC_ID = 15; // Virtual Locations/Production
 export const WH_STOCK_LOC_ID = 8;            // WH/Stock (Lacteos Trujillos)
@@ -295,4 +296,221 @@ export async function syncPackagingToOdooWH(params: {
     syncedAt,
     summary
   };
+}
+
+export interface OdooConsumptionItemInput {
+  nombre: string;
+  cantidad: number;
+  loteOrigen?: string;
+}
+
+export interface OdooConsumptionSyncResult {
+  success: boolean;
+  syncedCount: number;
+  skippedCount: number;
+  failedCount: number;
+  pickingId?: number;
+  items: {
+    nombre: string;
+    odooProductId?: number;
+    odooProductName?: string;
+    qtyConsumedOdoo: number;
+    status: 'synced' | 'skipped' | 'error';
+    message: string;
+  }[];
+  summary: string;
+}
+
+const INTERNAL_INTERMEDIATE_PATTERNS = [
+  'leche entera (termo)',
+  'leche descremada (descremado)',
+  'crema natural (descremado)'
+];
+
+/**
+ * Descuenta automáticamente en Odoo (`WH/Stock [8] → Virtual Locations/Production [15]`)
+ * los insumos, empaques y etiquetas consumidos por un lote de producción/empaque
+ * que ya existan en el Catálogo Maestro de Odoo (respetando `factorConversion` y `aliasRecetaAnterior`).
+ * Los insumos aún no dados de alta en Odoo se omiten limpiamente sin bloquear la captura en planta.
+ */
+export async function syncProductionConsumptionToOdooWH(params: {
+  lote: string;
+  fase: string;
+  items: OdooConsumptionItemInput[];
+  dryRun?: boolean;
+}): Promise<OdooConsumptionSyncResult> {
+  const results: OdooConsumptionSyncResult['items'] = [];
+  const movesToCreate: {
+    nombre: string;
+    odooProductId: number;
+    odooProductName: string;
+    uomId: number;
+    qtyOdoo: number;
+    loteOrigen?: string;
+  }[] = [];
+  let skippedCount = 0;
+
+  for (const raw of params.items || []) {
+    const qty = Number(raw.cantidad) || 0;
+    const nombre = String(raw.nombre || '').trim();
+    if (!nombre || qty <= 0) continue;
+
+    const norm = normalizeProductName(nombre);
+    // Evitar descontar transferencias internas entre fases (Termo / Descremado ya se descuentan en origen)
+    if (INTERNAL_INTERMEDIATE_PATTERNS.some((pat) => norm.includes(pat))) {
+      skippedCount++;
+      results.push({
+        nombre,
+        qtyConsumedOdoo: 0,
+        status: 'skipped',
+        message: 'Semiterminado interno entre fases (no descuenta dos veces).'
+      });
+      continue;
+    }
+
+    const catProd = resolveOdooProductForAppItem(nombre);
+    if (!catProd || !catProd.isStorable) {
+      skippedCount++;
+      results.push({
+        nombre,
+        qtyConsumedOdoo: 0,
+        status: 'skipped',
+        message: 'Aún sin vínculo en el Catálogo Maestro de Odoo.'
+      });
+      continue;
+    }
+
+    const factor = catProd.factorConversion > 0 ? catProd.factorConversion : 1;
+    const qtyOdoo = Number((qty / factor).toFixed(4));
+    if (qtyOdoo <= 0) {
+      skippedCount++;
+      continue;
+    }
+
+    movesToCreate.push({
+      nombre,
+      odooProductId: catProd.odooProductId,
+      odooProductName: catProd.name,
+      uomId: catProd.uomId || 1,
+      qtyOdoo,
+      loteOrigen: raw.loteOrigen
+    });
+  }
+
+  if (movesToCreate.length === 0) {
+    return {
+      success: true,
+      syncedCount: 0,
+      skippedCount,
+      failedCount: 0,
+      items: results,
+      summary: `Sin insumos vinculados a Odoo para descontar (${skippedCount} omitido(s)).`
+    };
+  }
+
+  if (params.dryRun) {
+    for (const mv of movesToCreate) {
+      results.push({
+        nombre: mv.nombre,
+        odooProductId: mv.odooProductId,
+        odooProductName: mv.odooProductName,
+        qtyConsumedOdoo: mv.qtyOdoo,
+        status: 'synced',
+        message: `[SIMULACIÓN] Descontaría -${mv.qtyOdoo} de WH/Stock (${mv.odooProductName}).`
+      });
+    }
+    return {
+      success: true,
+      syncedCount: movesToCreate.length,
+      skippedCount,
+      failedCount: 0,
+      items: results,
+      summary: `[SIMULACIÓN] ${movesToCreate.length} insumo(s) listos para descontar de WH/Stock.`
+    };
+  }
+
+  try {
+    const pickingId: number = await executeKw('stock.picking', 'create', [{
+      picking_type_id: WH_INTERNAL_PICKING_TYPE_ID,
+      location_id: WH_STOCK_LOC_ID,
+      location_dest_id: VIRTUAL_PRODUCTION_LOC_ID,
+      origin: `CONSUMO ${params.fase.toUpperCase()} ${params.lote}`.slice(0, 240),
+      move_ids: movesToCreate.map((mv) => [
+        0,
+        0,
+        {
+          name: `CONSUMO ${params.lote} · ${mv.odooProductName}${mv.loteOrigen ? ` [Lote: ${mv.loteOrigen}]` : ''}`,
+          product_id: mv.odooProductId,
+          product_uom_qty: mv.qtyOdoo,
+          quantity: mv.qtyOdoo,
+          product_uom: mv.uomId,
+          location_id: WH_STOCK_LOC_ID,
+          location_dest_id: VIRTUAL_PRODUCTION_LOC_ID,
+          picked: true
+        }
+      ])
+    }]);
+
+    await executeKw('stock.picking', 'action_confirm', [[pickingId]]);
+    await executeKw('stock.picking', 'button_validate', [[pickingId]]);
+
+    for (const mv of movesToCreate) {
+      results.push({
+        nombre: mv.nombre,
+        odooProductId: mv.odooProductId,
+        odooProductName: mv.odooProductName,
+        qtyConsumedOdoo: mv.qtyOdoo,
+        status: 'synced',
+        message: `Descontado -${mv.qtyOdoo} de WH/Stock (Transfer #${pickingId})`
+      });
+    }
+
+    appendOdooSyncAuditRow({
+      direccion: 'APP->ODOO',
+      entidad: 'Consumo_Produccion',
+      referencia: `${params.lote} (Transfer #${pickingId})`,
+      accion: 'CONSUME_WH_STOCK',
+      resultado: 'OK',
+      detalle: `${movesToCreate.length} insumo(s) descontados de WH/Stock → Production (${skippedCount} sin vínculo).`
+    }).catch(() => {});
+
+    return {
+      success: true,
+      syncedCount: movesToCreate.length,
+      skippedCount,
+      failedCount: 0,
+      pickingId,
+      items: results,
+      summary: `✅ ${movesToCreate.length} insumo(s) descontados de WH/Stock en Odoo (Transfer #${pickingId}).`
+    };
+  } catch (err: any) {
+    const errMsg = err?.message || String(err);
+    for (const mv of movesToCreate) {
+      results.push({
+        nombre: mv.nombre,
+        odooProductId: mv.odooProductId,
+        odooProductName: mv.odooProductName,
+        qtyConsumedOdoo: mv.qtyOdoo,
+        status: 'error',
+        message: `Error Odoo: ${errMsg}`
+      });
+    }
+    appendOdooSyncAuditRow({
+      direccion: 'APP->ODOO',
+      entidad: 'Consumo_Produccion',
+      referencia: params.lote,
+      accion: 'CONSUME_WH_STOCK',
+      resultado: 'ERROR',
+      detalle: errMsg
+    }).catch(() => {});
+
+    return {
+      success: false,
+      syncedCount: 0,
+      skippedCount,
+      failedCount: movesToCreate.length,
+      items: results,
+      summary: `⚠️ No se pudo descontar consumo en Odoo: ${errMsg}`
+    };
+  }
 }

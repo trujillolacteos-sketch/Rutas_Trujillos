@@ -4,6 +4,7 @@ import crypto from 'crypto';
 import { executeKw } from './odoo.ts';
 import { getGoogleAccessToken } from './googleCredentials.ts';
 import { loadLocalLineReports } from './productionLinesService.ts';
+import { loadLocalOdooCatalog, resolveOdooProductForAppItem } from './odooCatalogSyncService.ts';
 
 const NEW_SPREADSHEET_ID = process.env.NEW_SPREADSHEET_ID || '1Qh14NXamdskjHWPQj2VaijhwBGPSvSaPl2d76fEvElE';
 const KEY_FILE = 'google-drive-key.json';
@@ -38,6 +39,17 @@ export interface PurchaseRecord {
   costoUnitarioBase: number;
   costoAnteriorBase?: number;
   notas?: string;
+  // Trazabilidad de sincronización bidireccional Odoo <-> Google Sheets <-> App
+  syncUuid?: string;
+  odooPoId?: number;
+  odooLineId?: number;
+  odooProductId?: number;
+  folioOdoo?: string;
+  odooState?: string;
+  odooPickingIds?: number[];
+  odooSynced?: boolean;
+  origen?: 'APP' | 'ODOO';
+  estadoLote?: 'COMPLETO' | 'PENDIENTE_LOTE';
 }
 export interface ProductionBatch {
   id: string;
@@ -1787,7 +1799,10 @@ export function getSuppliesInventory(): {
   let valorTotalAlmacen = 0;
   let montoTotalInvertido = 0;
 
-  const supplies = Array.from(map.values()).map(item => {
+  const odooCatalog = loadLocalOdooCatalog();
+  let linkedOdooCount = 0;
+
+  const supplies = Array.from(map.values()).map((item: any) => {
     item.stockActual = Number((item.stockInicial + item.totalComprado - item.totalConsumido).toFixed(2));
     item.totalComprado = Number(item.totalComprado.toFixed(2));
     item.totalConsumido = Number(item.totalConsumido.toFixed(2));
@@ -1811,8 +1826,27 @@ export function getSuppliesInventory(): {
     valorTotalAlmacen += item.valorInventarioActual;
     montoTotalInvertido += item.montoInvertidoCompras;
 
+    // Enriquecer con existencia real en Odoo WH/Stock (ID 8) si existe en el Catálogo Maestro
+    const odooMatch = resolveOdooProductForAppItem(item.nombre);
+    if (odooMatch) {
+      linkedOdooCount++;
+      const factor = odooMatch.factorConversion > 0 ? odooMatch.factorConversion : 1;
+      const stockWHBase = Number((odooMatch.stockWH * factor).toFixed(2));
+      item.odooProductId = odooMatch.odooProductId;
+      item.odooProductName = odooMatch.name;
+      item.odooStockWH = stockWHBase;
+      item.odooStockWHRaw = Number(odooMatch.stockWH.toFixed(3));
+      item.odooUomName = odooMatch.uomName;
+      item.odooStandardPrice = odooMatch.standardPrice;
+      item.odooStockDiff = Number((item.stockActual - stockWHBase).toFixed(2));
+    } else {
+      item.odooProductId = undefined;
+      item.odooStockWH = null;
+      item.odooStockDiff = null;
+    }
+
     // Sort movements by date descending
-    item.movimientos.sort((a, b) => (b.fecha || '').localeCompare(a.fecha || ''));
+    item.movimientos.sort((a: any, b: any) => (b.fecha || '').localeCompare(a.fecha || ''));
 
     return item;
   });
@@ -1833,6 +1867,8 @@ export function getSuppliesInventory(): {
       criticos,
       bajos,
       optimos,
+      linkedOdooCount,
+      odooCatalogUpdatedAt: odooCatalog.updatedAt,
       valorTotalAlmacen: Number(valorTotalAlmacen.toFixed(2)),
       montoTotalInvertido: Number(montoTotalInvertido.toFixed(2))
     }

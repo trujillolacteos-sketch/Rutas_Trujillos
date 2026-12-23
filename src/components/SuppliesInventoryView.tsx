@@ -55,6 +55,13 @@ interface SupplyItemSummary {
   valorInventarioActual: number;
   ultimaCompraFecha?: string;
   ultimaCompraProveedor?: string;
+  odooProductId?: number;
+  odooProductName?: string;
+  odooStockWH?: number | null;
+  odooStockWHRaw?: number | null;
+  odooUomName?: string;
+  odooStandardPrice?: number | null;
+  odooStockDiff?: number | null;
   movimientos: SupplyMovement[];
 }
 
@@ -65,6 +72,8 @@ interface InventoryResponse {
     criticos: number;
     bajos: number;
     optimos: number;
+    linkedOdooCount?: number;
+    odooCatalogUpdatedAt?: string | null;
     valorTotalAlmacen: number;
     montoTotalInvertido: number;
   };
@@ -93,7 +102,33 @@ export default function SuppliesInventoryView({
   const [editInitialStock, setEditInitialStock] = useState<string>('0');
   const [editMinStock, setEditMinStock] = useState<string>('15');
   const [savingConfig, setSavingConfig] = useState(false);
+  const [syncingOdooStock, setSyncingOdooStock] = useState(false);
   const [toastMessage, setToastMessage] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
+
+  const handleSyncOdooWHStock = async () => {
+    setSyncingOdooStock(true);
+    try {
+      const res = await apiFetch('/api/odoo-sync/catalog/refresh', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Username': user?.username || '',
+          'X-User-Role': role || user?.role || ''
+        }
+      });
+      const json = await res.json();
+      if (res.ok && json.success) {
+        showToast(json.message || 'Stock WH/Stock actualizado desde Odoo.', 'success');
+        await fetchInventory();
+      } else {
+        showToast(json?.message || json?.error || 'Error actualizando WH/Stock de Odoo.', 'error');
+      }
+    } catch (err: any) {
+      showToast(err?.message || 'Error de conexión con Odoo.', 'error');
+    } finally {
+      setSyncingOdooStock(false);
+    }
+  };
 
   const fetchInventory = async () => {
     try {
@@ -256,7 +291,17 @@ export default function SuppliesInventoryView({
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
+          <button
+            onClick={handleSyncOdooWHStock}
+            disabled={syncingOdooStock}
+            className="flex items-center gap-1.5 px-3 py-2 text-xs md:text-sm font-bold text-white bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 rounded-xl transition-all shadow-sm"
+            title="Traer existencias reales actuales desde WH/Stock en Odoo"
+          >
+            <RefreshCw className={`w-4 h-4 ${syncingOdooStock ? 'animate-spin' : ''}`} />
+            <span>{syncingOdooStock ? 'Sincronizando WH...' : 'Sync WH/Stock Odoo'}</span>
+          </button>
+
           <button
             onClick={fetchInventory}
             disabled={loading}
@@ -465,6 +510,7 @@ export default function SuppliesInventoryView({
                 <th className="py-3 px-3 text-right text-emerald-700">Compras (+)</th>
                 <th className="py-3 px-3 text-right text-rose-700">Gastado (-)</th>
                 <th className="py-3 px-4 text-right">Stock Actual</th>
+                <th className="py-3 px-3 text-right text-indigo-700">Odoo WH/Stock</th>
                 <th className="py-3 px-3 text-center">Umbral Mín.</th>
                 <th className="py-3 px-3 text-center">Estado</th>
                 <th className="py-3 px-3 text-right">Costo Unit.</th>
@@ -475,14 +521,14 @@ export default function SuppliesInventoryView({
             <tbody className="divide-y divide-slate-100">
               {loading ? (
                 <tr>
-                  <td colSpan={11} className="py-12 text-center text-slate-400">
+                  <td colSpan={12} className="py-12 text-center text-slate-400">
                     <RefreshCw className="w-6 h-6 animate-spin mx-auto mb-2 text-indigo-600" />
                     Calculando balance de inventario y consumos...
                   </td>
                 </tr>
               ) : filteredSupplies.length === 0 ? (
                 <tr>
-                  <td colSpan={11} className="py-12 text-center text-slate-400">
+                  <td colSpan={12} className="py-12 text-center text-slate-400">
                     <Boxes className="w-8 h-8 mx-auto mb-2 text-slate-300" />
                     No se encontraron insumos con los filtros seleccionados.
                   </td>
@@ -557,6 +603,24 @@ export default function SuppliesInventoryView({
                             {item.stockActual.toLocaleString('es-MX')} {item.unidadBase}
                           </span>
                         </div>
+                      </td>
+
+                      {/* Real Odoo WH/Stock */}
+                      <td className="py-3 px-3 text-right">
+                        {item.odooProductId && item.odooStockWH !== null && item.odooStockWH !== undefined ? (
+                          <div className="inline-flex flex-col items-end">
+                            <span className="font-mono font-black text-xs text-indigo-800">
+                              {item.odooStockWH.toLocaleString('es-MX', { maximumFractionDigits: 2 })} {item.unidadBase}
+                            </span>
+                            <span className="text-[10px] font-mono text-slate-400">
+                              Odoo #{item.odooProductId}
+                            </span>
+                          </div>
+                        ) : (
+                          <span className="text-[10px] font-semibold text-slate-400 bg-slate-100 px-2 py-0.5 rounded-full">
+                            Sin vínculo Odoo
+                          </span>
+                        )}
                       </td>
 
                       {/* Min Threshold */}

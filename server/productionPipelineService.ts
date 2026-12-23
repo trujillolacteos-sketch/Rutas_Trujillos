@@ -15,6 +15,7 @@ import {
 } from './productionPipelineSheetService.ts';
 import {
   syncPackagingToOdooWH,
+  syncProductionConsumptionToOdooWH,
   OdooBatchSyncResult
 } from './odooInventorySyncService.ts';
 import { getGoogleAccessToken } from './googleCredentials.ts';
@@ -1173,6 +1174,27 @@ export async function createPipelineBase(data: {
     `Base ${newLot.familiaNombre} | Rancho: ${rancho}${effectiveParent ? ` | Padre: ${effectiveParent.lote}` : ''}`
   ]]).catch(() => {});
 
+  // Descuento automático de insumos consumidos en Odoo WH/Stock (solo insumos vinculados al catálogo de Odoo, no bloqueante)
+  if (registrosInsumos.length > 0) {
+    syncProductionConsumptionToOdooWH({
+      lote: newLot.lote,
+      fase: 'base',
+      items: registrosInsumos.map((r) => ({ nombre: r.nombre, cantidad: r.cantidad, loteOrigen: r.loteOrigen }))
+    })
+      .then((cRes) => {
+        if (cRes.syncedCount > 0 && cRes.pickingId) {
+          const fresh = loadPipelineLots();
+          const target = fresh.find((l) => l.id === newLot.id);
+          if (target) {
+            (target as any).odooConsumptionSynced = true;
+            (target as any).odooConsumptionPickingId = cRes.pickingId;
+            savePipelineLots(fresh);
+          }
+        }
+      })
+      .catch(() => {});
+  }
+
   return {
     success: true,
     message: `✅ Lote Base ${lote} registrado (${cantidadObtenida} ${newLot.unidad} · $${costoUnitario.toFixed(2)}/${newLot.unidad}${termoLot ? ` · Termo ${termoLot.lote}` : ''}). Listo para Especialización.`,
@@ -1308,6 +1330,27 @@ export async function createPipelineEspecializacion(data: {
       rancho: newLot.rancho
     });
     saveLocalProduction(prods);
+  }
+
+  // Descuento automático de insumos adicionales consumidos en Especialización hacia Odoo WH/Stock
+  if (registrosInsumos.length > 0) {
+    syncProductionConsumptionToOdooWH({
+      lote: newLot.lote,
+      fase: 'especializacion',
+      items: registrosInsumos.map((r) => ({ nombre: r.nombre, cantidad: r.cantidad, loteOrigen: r.loteOrigen }))
+    })
+      .then((cRes) => {
+        if (cRes.syncedCount > 0 && cRes.pickingId) {
+          const fresh = loadPipelineLots();
+          const target = fresh.find((l) => l.id === newLot.id);
+          if (target) {
+            (target as any).odooConsumptionSynced = true;
+            (target as any).odooConsumptionPickingId = cRes.pickingId;
+            savePipelineLots(fresh);
+          }
+        }
+      })
+      .catch(() => {});
   }
 
   return {
@@ -1732,6 +1775,51 @@ export async function createPipelineEmpaque(data: {
 
   lots.unshift(newEmpLot);
   savePipelineLots(lots);
+
+  // Descuento automático de empaques, etiquetas y adicionales consumidos en Odoo WH/Stock (no bloqueante)
+  if (!data.dryRunOdoo) {
+    const packConsumed: { nombre: string; cantidad: number; loteOrigen?: string }[] = [];
+    for (const [adName, kgVal] of Object.entries(adicionalesKg)) {
+      if (Number(kgVal) > 0) {
+        packConsumed.push({ nombre: adName, cantidad: Number(kgVal), loteOrigen: adicionalesLotes[adName]?.loteOrigen });
+      }
+    }
+    const empTotals = new Map<string, number>();
+    validProds.forEach((p) => {
+      const pz = Number(p.piezas) || 0;
+      if (pz <= 0) return;
+      (p.empaques || []).forEach((em) => {
+        if (em) empTotals.set(em, (empTotals.get(em) || 0) + pz);
+      });
+      if (p.etiqueta) {
+        empTotals.set(p.etiqueta, (empTotals.get(p.etiqueta) || 0) + pz);
+      }
+    });
+    empTotals.forEach((qty, nombre) => {
+      const lotRec = (data.insumosEmpaqueLotes || []).find((x) => x.nombre === nombre);
+      packConsumed.push({ nombre, cantidad: qty, loteOrigen: lotRec?.loteOrigen });
+    });
+
+    if (packConsumed.length > 0) {
+      syncProductionConsumptionToOdooWH({
+        lote: loteFinal,
+        fase: 'empaque_insumos',
+        items: packConsumed
+      })
+        .then((cRes) => {
+          if (cRes.syncedCount > 0 && cRes.pickingId) {
+            const fresh = loadPipelineLots();
+            const target = fresh.find((l) => l.id === newEmpLot.id);
+            if (target) {
+              (target as any).odooConsumptionSynced = true;
+              (target as any).odooConsumptionPickingId = cRes.pickingId;
+              savePipelineLots(fresh);
+            }
+          }
+        })
+        .catch(() => {});
+    }
+  }
 
   // 4. Retrocompatibilidad 100%: guardar también en packaging_store.json (para KPIs, Pronóstico e Inventario de Insumos) y hoja Empaque
   const packs = loadLocalPackaging();
