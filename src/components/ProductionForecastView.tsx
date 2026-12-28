@@ -166,13 +166,27 @@ interface ProviderPurchaseSummary {
   items: SupplyRequirementItem[];
 }
 
+type ForecastPeriodType = 'last_2_weeks' | 'last_4_weeks' | 'last_8_weeks' | 'last_12_weeks' | 'since_june' | 'last_week';
+
+interface ExcludedForecastDay {
+  fecha: string;
+  dia: ForecastDayName;
+  motivo: 'festivo_sin_venta' | 'dia_atipico_bajo' | 'dia_en_curso';
+  motivoLabel: string;
+  piezasDia: number;
+  medianaDia: number;
+}
+
 interface ForecastResponse {
-  periodType: 'last_week' | 'last_2_weeks' | 'last_4_weeks';
+  periodType: ForecastPeriodType;
   periodLabel: string;
+  periodStartDate?: string;
   leadTimeDays: number;
   safetyDays: number;
   growthFactor: number;
   inventoryBufferPct?: number;
+  excludedDays?: ExcludedForecastDay[];
+  validDaysByWeekday?: Record<ForecastDayName, number>;
   fechaCalculo: string;
   kpis: {
     totalKgVenta?: number;
@@ -210,7 +224,7 @@ export default function ProductionForecastView({
   const [activeTab, setActiveTab] = useState<'production' | 'supplies' | 'purchases'>('production');
 
   // Filters and Control Parameters
-  const [selectedPeriod, setSelectedPeriod] = useState<'last_week' | 'last_2_weeks' | 'last_4_weeks'>('last_4_weeks');
+  const [selectedPeriod, setSelectedPeriod] = useState<ForecastPeriodType>('last_12_weeks');
   const [leadTimeDays, setLeadTimeDays] = useState<number>(2.5);
   const [growthFactor, setGrowthFactor] = useState<number>(1.0);
   const [inventoryBufferPct, setInventoryBufferPct] = useState<number>(10);
@@ -528,15 +542,17 @@ export default function ProductionForecastView({
             {/* Periodo de Ventas */}
             <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5">
               <Calendar className="w-3.5 h-3.5 text-slate-400" />
-              <span className="text-[11px] font-bold text-slate-500">Base:</span>
+              <span className="text-[11px] font-bold text-slate-500">Histórico:</span>
               <select
                 value={selectedPeriod}
-                onChange={(e) => setSelectedPeriod(e.target.value as any)}
+                onChange={(e) => setSelectedPeriod(e.target.value as ForecastPeriodType)}
                 className="bg-transparent text-xs font-bold text-slate-800 outline-none cursor-pointer"
               >
-                <option value="last_4_weeks">Últimas 4 Semanas (Media)</option>
+                <option value="last_12_weeks">Últimas 12 Semanas (Trimestre · Rec.)</option>
+                <option value="since_june">Histórico Odoo 100% (Desde Jun 2026)</option>
+                <option value="last_8_weeks">Últimas 8 Semanas (2 Meses)</option>
+                <option value="last_4_weeks">Últimas 4 Semanas (1 Mes)</option>
                 <option value="last_2_weeks">Últimas 2 Semanas</option>
-                <option value="last_week">Última Semana (7 Días)</option>
               </select>
             </div>
 
@@ -556,21 +572,15 @@ export default function ProductionForecastView({
               </select>
             </div>
 
-            {/* Multiplicador de Demanda */}
-            <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5">
-              <Sliders className="w-3.5 h-3.5 text-slate-400" />
-              <span className="text-[11px] font-bold text-slate-500">Demanda:</span>
-              <select
-                value={growthFactor}
-                onChange={(e) => setGrowthFactor(parseFloat(e.target.value))}
-                className="bg-transparent text-xs font-bold text-emerald-900 outline-none cursor-pointer font-mono"
-              >
-                <option value="0.9">90% (-10%)</option>
-                <option value="1.0">100% (Normal)</option>
-                <option value="1.1">110% (+10% Alta)</option>
-                <option value="1.2">120% (+20% Pico)</option>
-                <option value="1.3">130% (+30%)</option>
-              </select>
+            {/* Demanda Fija al 100% hasta Junio 2027 */}
+            <div
+              className="flex items-center gap-1.5 bg-slate-100 border border-slate-200 rounded-xl px-3 py-1.5"
+              title="Demanda fijada al 100% real de Odoo hasta completar 12 meses de operación POS (Junio 2027)"
+            >
+              <Sliders className="w-3.5 h-3.5 text-slate-500" />
+              <span className="text-[11px] font-bold text-slate-600">Demanda:</span>
+              <span className="text-xs font-black text-slate-900 font-mono">100%</span>
+              <span className="text-[10px] text-slate-500 font-semibold hidden sm:inline">(Fija → Jun 2027)</span>
             </div>
 
             {/* Protección de Inventario */}
@@ -585,8 +595,8 @@ export default function ProductionForecastView({
                 <option value="0">0% (Sin colchón)</option>
                 <option value="5">+5%</option>
                 <option value="10">+10% (Rec.)</option>
-                <option value="15">+15%</option>
-                <option value="20">+20%</option>
+                <option value="15">+15% (Llenado canal)</option>
+                <option value="20">+20% (Alta / Post-festivo)</option>
               </select>
             </div>
 
@@ -650,6 +660,32 @@ export default function ProductionForecastView({
           <div className="mt-4 p-3 bg-rose-50 border border-rose-200 rounded-2xl text-xs text-rose-700 flex items-center gap-2">
             <AlertCircle className="w-4 h-4 text-rose-500 shrink-0" />
             <span>{errorMsg}</span>
+          </div>
+        )}
+
+        {/* AVISO DE PROTECCIÓN ANTI-FESTIVOS Y DÍAS EXCLUIDOS */}
+        {data?.excludedDays && data.excludedDays.length > 0 && (
+          <div className="mt-3 px-3.5 py-2.5 bg-sky-50 border border-sky-200 rounded-2xl text-xs text-sky-900 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="flex items-start gap-2">
+              <ShieldCheck className="w-4 h-4 text-sky-600 shrink-0 mt-0.5" />
+              <div>
+                <span className="font-bold">Protección anti-festivos activa:</span>{' '}
+                se excluyeron automáticamente{' '}
+                <b>{data.excludedDays.length} día(s) no laborados, parciales o en curso</b> del promedio para evitar caídas artificiales en días como Jueves o Viernes:{' '}
+                <span className="font-mono text-[11px] text-sky-800">
+                  {data.excludedDays
+                    .slice(0, 6)
+                    .map((ex) => `${ex.fecha} (${DAY_SHORT[ex.dia]} · ${ex.motivo === 'festivo_sin_venta' ? 'Cerrado' : ex.motivo === 'dia_en_curso' ? 'Hoy' : 'Parcial'})`)
+                    .join(' · ')}
+                  {data.excludedDays.length > 6 ? ` (+${data.excludedDays.length - 6} más)` : ''}
+                </span>
+              </div>
+            </div>
+            {data.periodStartDate && (
+              <span className="text-[10px] font-mono font-bold text-sky-700 bg-white/80 px-2 py-1 rounded-lg border border-sky-200 shrink-0">
+                Desde {data.periodStartDate}
+              </span>
+            )}
           </div>
         )}
 

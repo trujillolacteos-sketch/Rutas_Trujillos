@@ -144,13 +144,27 @@ export interface ProviderPurchaseSummary {
   items: SupplyRequirementItem[];
 }
 
+export type ForecastPeriodType = 'last_2_weeks' | 'last_4_weeks' | 'last_8_weeks' | 'last_12_weeks' | 'since_june' | 'last_week';
+
+export interface ExcludedForecastDay {
+  fecha: string;
+  dia: ForecastDayName;
+  motivo: 'festivo_sin_venta' | 'dia_atipico_bajo' | 'dia_en_curso';
+  motivoLabel: string;
+  piezasDia: number;
+  medianaDia: number;
+}
+
 export interface ForecastResponse {
-  periodType: 'last_week' | 'last_2_weeks' | 'last_4_weeks';
+  periodType: ForecastPeriodType;
   periodLabel: string;
+  periodStartDate: string;
   leadTimeDays: number;
   safetyDays: number;
   growthFactor: number;
   inventoryBufferPct: number;
+  excludedDays: ExcludedForecastDay[];
+  validDaysByWeekday: Record<ForecastDayName, number>;
   fechaCalculo: string;
   kpis: {
     totalKgVenta: number;
@@ -276,7 +290,7 @@ function emptyDailyCatMap(): Record<ForecastDayName, DailyCategoryForecast> {
 }
 
 export async function calculateProductionForecast(options: {
-  period?: 'last_week' | 'last_2_weeks' | 'last_4_weeks';
+  period?: ForecastPeriodType;
   leadTimeDays?: number;
   safetyDays?: number;
   growthFactor?: number;
@@ -284,10 +298,11 @@ export async function calculateProductionForecast(options: {
   manualOverrides?: Record<string, number>;
   forceRefresh?: boolean;
 }): Promise<ForecastResponse> {
-  const period = options.period || 'last_4_weeks';
+  const period: ForecastPeriodType = options.period || 'last_12_weeks';
   const leadTimeDays = Math.max(1.0, options.leadTimeDays ?? 2.5);
   const safetyDays = Math.max(1.0, options.safetyDays ?? 2.5);
-  const growthFactor = Math.max(0.2, options.growthFactor ?? 1.0);
+  // Demanda fijada al 100% (1.0) hasta junio 2027 (año completo de operación Odoo POS al 100%)
+  const growthFactor = 1.0;
   const inventoryBufferPct = Math.max(0, Math.min(50, options.inventoryBufferPct ?? 10));
   const bufferMultiplier = 1 + inventoryBufferPct / 100;
   const manualOverrides = options.manualOverrides || {};
@@ -304,7 +319,8 @@ export async function calculateProductionForecast(options: {
         cached.growthFactor === growthFactor &&
         cached.inventoryBufferPct === inventoryBufferPct &&
         Array.isArray(cached.dailyBreakdown) &&
-        cached.dailyBreakdown.length === FORECAST_DAYS.length
+        cached.dailyBreakdown.length === FORECAST_DAYS.length &&
+        Array.isArray(cached.excludedDays)
       ) {
         return cached;
       }
@@ -313,24 +329,51 @@ export async function calculateProductionForecast(options: {
     }
   }
 
-  // 1. Determine date range in Odoo
+  // 1. Determine date range in Odoo (Mexico City timezone)
   const now = new Date();
-  let daysBack = 28;
-  let dividerWeeks = 4.0;
-  let periodLabel = 'Últimas 4 Semanas (Promedio Semanal)';
+  const mxParts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Mexico_City',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).formatToParts(now);
+  const mxY = mxParts.find((p) => p.type === 'year')?.value || String(now.getUTCFullYear());
+  const mxM = mxParts.find((p) => p.type === 'month')?.value || String(now.getUTCMonth() + 1).padStart(2, '0');
+  const mxD = mxParts.find((p) => p.type === 'day')?.value || String(now.getUTCDate()).padStart(2, '0');
+  const todayMxStr = `${mxY}-${mxM}-${mxD}`;
+  const todayUtcMs = Date.UTC(Number(mxY), Number(mxM) - 1, Number(mxD));
 
-  if (period === 'last_week') {
-    daysBack = 7;
+  let startDateStr = '';
+  let dividerWeeks = 12.0;
+  let periodLabel = 'Últimas 12 Semanas (Trimestre)';
+
+  if (period === 'since_june') {
+    startDateStr = '2026-06-01';
+    const juneMs = Date.UTC(2026, 5, 1);
+    dividerWeeks = Math.max(1, Math.round((todayUtcMs - juneMs) / (7 * 86400000)));
+    periodLabel = 'Histórico Odoo 100% (Desde Jun 2026)';
+  } else if (period === 'last_8_weeks') {
+    startDateStr = new Date(todayUtcMs - 56 * 86400000).toISOString().slice(0, 10);
+    dividerWeeks = 8.0;
+    periodLabel = 'Últimas 8 Semanas (2 Meses)';
+  } else if (period === 'last_4_weeks') {
+    startDateStr = new Date(todayUtcMs - 28 * 86400000).toISOString().slice(0, 10);
+    dividerWeeks = 4.0;
+    periodLabel = 'Últimas 4 Semanas (1 Mes)';
+  } else if (period === 'last_2_weeks') {
+    startDateStr = new Date(todayUtcMs - 14 * 86400000).toISOString().slice(0, 10);
+    dividerWeeks = 2.0;
+    periodLabel = 'Últimas 2 Semanas';
+  } else if (period === 'last_week') {
+    startDateStr = new Date(todayUtcMs - 7 * 86400000).toISOString().slice(0, 10);
     dividerWeeks = 1.0;
     periodLabel = 'Última Semana (7 Días)';
-  } else if (period === 'last_2_weeks') {
-    daysBack = 14;
-    dividerWeeks = 2.0;
-    periodLabel = 'Últimas 2 Semanas (Promedio Semanal)';
+  } else {
+    // Default: last_12_weeks (84 días)
+    startDateStr = new Date(todayUtcMs - 84 * 86400000).toISOString().slice(0, 10);
+    dividerWeeks = 12.0;
+    periodLabel = 'Últimas 12 Semanas (Trimestre)';
   }
-
-  const startDate = new Date(now.getTime() - daysBack * 24 * 60 * 60 * 1000);
-  const startDateStr = startDate.toISOString().slice(0, 10);
 
   // 2. Fetch sales from Odoo pos.order.line grouped by product + calendar day (MX timezone)
   let dailyGroupedRows: any[] = [];
@@ -365,7 +408,123 @@ export async function calculateProductionForecast(options: {
     }
   }
 
-  // Track active calendar dates sampled per weekday (to avoid distorting averages on holidays or partial weeks)
+  const isPromoOrDiscountLine = (name: string, amount: number): boolean => {
+    const low = (name || '').toLowerCase();
+    return (
+      low.includes('$') ||
+      low.includes('% de descuento') ||
+      low.includes('por punto') ||
+      low.includes('descuento') ||
+      amount < 0
+    );
+  };
+
+  // Pre-pass: detectar y excluir días festivos (0 venta), día en curso incompleto,
+  // y días atípicos / medio turno (< 45% de la mediana de ese día de la semana)
+  const excludedDateSet = new Set<string>();
+  const excludedDays: ExcludedForecastDay[] = [];
+  const totalQtyByCalendarDate = new Map<string, number>();
+
+  if (Array.isArray(dailyGroupedRows) && dailyGroupedRows.length > 0) {
+    for (const row of dailyGroupedRows) {
+      if (!row.product_id) continue;
+      const prodName = String(row.product_id[1] || '').trim();
+      const qty = Number(row.qty) || 0;
+      const amt = Number(row.price_subtotal_incl) || 0;
+      if (qty <= 0 || isPromoOrDiscountLine(prodName, amt)) continue;
+
+      const isoFrom = String(row.__range?.['create_date:day']?.from || '').slice(0, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(isoFrom)) continue;
+      totalQtyByCalendarDate.set(isoFrom, (totalQtyByCalendarDate.get(isoFrom) || 0) + qty);
+    }
+
+    // Excluir el día en curso (aún no termina de vender y sesgaría ese día de la semana a la baja)
+    if (totalQtyByCalendarDate.has(todayMxStr)) {
+      const [y, m, d] = todayMxStr.split('-').map(Number);
+      const dow = JS_DOW_TO_FORECAST_DAY[new Date(Date.UTC(y, m - 1, d)).getUTCDay()];
+      excludedDateSet.add(todayMxStr);
+      if (dow) {
+        excludedDays.push({
+          fecha: todayMxStr,
+          dia: dow,
+          motivo: 'dia_en_curso',
+          motivoLabel: 'Día en curso (cierre pendiente)',
+          piezasDia: Math.round(totalQtyByCalendarDate.get(todayMxStr) || 0),
+          medianaDia: 0
+        });
+      }
+    }
+
+    // Recorrer todas las fechas calendario (startDateStr .. ayer) para detectar:
+    // 1) Festivos cerrados (0 ventas en día laboral Lun–Sáb, ej. 25 dic / 1 ene)
+    // 2) Días atípicos / parciales (< 45% de la mediana histórica de ese día de la semana)
+    const datesWithSalesByDow: Record<ForecastDayName, { iso: string; qty: number }[]> = {
+      Lunes: [],
+      Martes: [],
+      Miércoles: [],
+      Jueves: [],
+      Viernes: [],
+      Sábado: []
+    };
+    const allCalendarDatesByDow: Record<ForecastDayName, string[]> = {
+      Lunes: [],
+      Martes: [],
+      Miércoles: [],
+      Jueves: [],
+      Viernes: [],
+      Sábado: []
+    };
+
+    const [sy, sm, sd] = startDateStr.split('-').map(Number);
+    for (let t = Date.UTC(sy, sm - 1, sd); t < todayUtcMs; t += 86400000) {
+      const dt = new Date(t);
+      const iso = dt.toISOString().slice(0, 10);
+      const dow = JS_DOW_TO_FORECAST_DAY[dt.getUTCDay()];
+      if (!dow) continue;
+      allCalendarDatesByDow[dow].push(iso);
+      const q = totalQtyByCalendarDate.get(iso) || 0;
+      if (q > 0) {
+        datesWithSalesByDow[dow].push({ iso, qty: q });
+      }
+    }
+
+    for (const dow of FORECAST_DAYS) {
+      const activeArr = [...datesWithSalesByDow[dow]].sort((a, b) => a.qty - b.qty);
+      const medianQty = activeArr.length > 0 ? activeArr[Math.floor(activeArr.length / 2)].qty : 0;
+      const minNormalThreshold = medianQty * 0.45;
+
+      // Solo aplicamos filtro de outliers si tenemos al menos 3 días de muestra para ese día
+      for (const iso of allCalendarDatesByDow[dow]) {
+        const q = totalQtyByCalendarDate.get(iso) || 0;
+        if (q <= 0) {
+          excludedDateSet.add(iso);
+          excludedDays.push({
+            fecha: iso,
+            dia: dow,
+            motivo: 'festivo_sin_venta',
+            motivoLabel: 'Festivo / Sin operación (0 ventas)',
+            piezasDia: 0,
+            medianaDia: Math.round(medianQty)
+          });
+        } else if (activeArr.length >= 3 && medianQty > 0 && q < minNormalThreshold) {
+          excludedDateSet.add(iso);
+          excludedDays.push({
+            fecha: iso,
+            dia: dow,
+            motivo: 'dia_atipico_bajo',
+            motivoLabel: 'Día festivo o parcial (<45% del promedio)',
+            piezasDia: Math.round(q),
+            medianaDia: Math.round(medianQty)
+          });
+        }
+      }
+    }
+
+    // Ordenar días excluidos del más reciente al más antiguo
+    excludedDays.sort((a, b) => b.fecha.localeCompare(a.fecha));
+  }
+
+  // Track active NORMAL calendar dates sampled per weekday (excluyendo festivos/atípicos/hoy)
   const sampledDatesByDay: Record<ForecastDayName, Set<string>> = {
     Lunes: new Set(),
     Martes: new Set(),
@@ -401,17 +560,6 @@ export async function calculateProductionForecast(options: {
     return agg;
   };
 
-  const isPromoOrDiscountLine = (name: string, amount: number): boolean => {
-    const low = (name || '').toLowerCase();
-    return (
-      low.includes('$') ||
-      low.includes('% de descuento') ||
-      low.includes('por punto') ||
-      low.includes('descuento') ||
-      amount < 0
-    );
-  };
-
   if (Array.isArray(dailyGroupedRows) && dailyGroupedRows.length > 0) {
     for (const row of dailyGroupedRows) {
       if (!row.product_id) continue;
@@ -423,6 +571,11 @@ export async function calculateProductionForecast(options: {
       if (qty <= 0 || isPromoOrDiscountLine(prodName, amt)) continue;
 
       const isoFrom = String(row.__range?.['create_date:day']?.from || '').slice(0, 10);
+      if (isoFrom && excludedDateSet.has(isoFrom)) {
+        // Omitir ventas de días festivos / atípicos / día en curso para no desplomar el pronóstico
+        continue;
+      }
+
       let dayName: ForecastDayName | null = null;
       if (/^\d{4}-\d{2}-\d{2}$/.test(isoFrom)) {
         const [y, m, d] = isoFrom.split('-').map(Number);
@@ -440,7 +593,6 @@ export async function calculateProductionForecast(options: {
         agg.qtyByDay[dayName] += qty;
         agg.amountByDay[dayName] += amt;
       } else {
-        // Si llegara alguna venta en domingo, consolidar en Lunes para no perder volumen
         agg.qtyByDay.Lunes += qty;
         agg.amountByDay.Lunes += amt;
       }
@@ -1061,10 +1213,13 @@ export async function calculateProductionForecast(options: {
   const result: ForecastResponse = {
     periodType: period,
     periodLabel,
+    periodStartDate: startDateStr,
     leadTimeDays,
     safetyDays,
     growthFactor,
     inventoryBufferPct,
+    excludedDays,
+    validDaysByWeekday: occurrencesByDay,
     fechaCalculo: new Date().toISOString(),
     kpis: {
       totalKgVenta: Number(totalKgVentaAll.toFixed(2)),

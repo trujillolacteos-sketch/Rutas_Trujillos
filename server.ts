@@ -3663,10 +3663,10 @@ async function startServer() {
   // ==========================================
   app.get('/api/production/forecast', requireAuth, async (req: AuthRequest, res) => {
     try {
-      const period = (req.query.period as any) || 'last_4_weeks';
+      const period = (req.query.period as any) || 'last_12_weeks';
       const leadTimeDays = req.query.leadTimeDays ? parseFloat(req.query.leadTimeDays as string) : 2.5;
       const safetyDays = req.query.safetyDays ? parseFloat(req.query.safetyDays as string) : 2.5;
-      const growthFactor = req.query.growthFactor ? parseFloat(req.query.growthFactor as string) : 1.0;
+      const growthFactor = 1.0;
       const inventoryBufferPct = req.query.inventoryBufferPct !== undefined
         ? parseFloat(req.query.inventoryBufferPct as string)
         : 10;
