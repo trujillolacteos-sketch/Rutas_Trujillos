@@ -336,11 +336,25 @@ export async function generateMasterPlan(
     // Dato base permanente desde el campo category_id (Etiquetas de Odoo: res.partner.category)
     const odooTagDays = (c.permanentDays && c.permanentDays.length > 0) ? c.permanentDays : undefined;
     const permanentRouteId = cOverride.permanentRouteId !== void 0 ? cOverride.permanentRouteId : (c.permanentRouteId || undefined);
+    const manualOverrideDays = cOverride.manualDayOverride === true
+      ? (
+          Array.isArray(cOverride.permanentDays) && cOverride.permanentDays.length > 0
+            ? cOverride.permanentDays
+            : Array.isArray(cOverride.assignedDays) && cOverride.assignedDays.length > 0
+            ? cOverride.assignedDays
+            : cOverride.permanentDay
+            ? [cOverride.permanentDay]
+            : cOverride.assignedDay
+            ? [cOverride.assignedDay]
+            : undefined
+        )
+      : undefined;
     
-    // Si Odoo tiene etiquetas de días en category_id, SIEMPRE mandan esos días exactos y esa frecuencia exacta
-    const permanentDays = odooTagDays || cOverride.permanentDays || c.permanentDays || undefined;
+    // Si existe un override manual explícito en la app (sin tocar Odoo), respetarlo primero;
+    // en caso contrario, las etiquetas de días de Odoo (category_id) mandan exactamente.
+    const permanentDays = manualOverrideDays || odooTagDays || cOverride.permanentDays || c.permanentDays || undefined;
     const permanentDay = (permanentDays && permanentDays.length > 0) ? permanentDays[0] : (cOverride.permanentDay !== void 0 ? cOverride.permanentDay : c.permanentDay);
-    const assignedDays = permanentDays || cOverride.assignedDays || c.assignedDays || undefined;
+    const assignedDays = manualOverrideDays || permanentDays || cOverride.assignedDays || c.assignedDays || undefined;
     const assignedDay = permanentDay;
     
     // Si tiene días explícitos (desde category_id o override manual), la frecuencia es EXACTAMENTE la cantidad de días marcados

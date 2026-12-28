@@ -814,9 +814,11 @@ export async function triggerWeeklyAutomatedSync(options: { preserveExplicitRout
       );
 
       // Persistir permanentemente los días fidelizados de la etiqueta de Odoo en clientOverrides
+      // (respetando clientes que tengan un override manual temporal explícito en la app)
       plan.clients.forEach((cl: any) => {
         if (cl.permanentDays && cl.permanentDays.length > 0) {
           if (!existingState.clientOverrides) existingState.clientOverrides = {};
+          if (existingState.clientOverrides[cl.id]?.manualDayOverride === true) return;
           existingState.clientOverrides[cl.id] = {
             ...(existingState.clientOverrides[cl.id] || {}),
             permanentDays: cl.permanentDays,
@@ -1774,6 +1776,22 @@ async function startServer() {
       updates.permanentDay = null;
       updates.assignedDays = null;
       updates.permanentDays = null;
+      updates.manualDayOverride = false;
+    } else if (
+      updates.assignedDays !== undefined ||
+      updates.permanentDays !== undefined ||
+      updates.assignedDay !== undefined ||
+      updates.permanentDay !== undefined
+    ) {
+      const hasExplicitManualDay = Boolean(
+        (Array.isArray(updates.assignedDays) && updates.assignedDays.length > 0) ||
+        (Array.isArray(updates.permanentDays) && updates.permanentDays.length > 0) ||
+        updates.assignedDay ||
+        updates.permanentDay
+      );
+      if (updates.manualDayOverride === undefined) {
+        updates.manualDayOverride = hasExplicitManualDay;
+      }
     }
 
     state.clientOverrides[clientId] = {

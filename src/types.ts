@@ -110,7 +110,7 @@ export interface AppState {
   unregisteredClientReports?: UnregisteredClientReport[];
   lastSync: string | null;
   users?: any[];
-  clientOverrides?: Record<number, { visitFrequency?: number, isActive?: boolean, assignedRouteId?: number, permanentRouteId?: number, assignedDay?: string, permanentDay?: string, assignedDays?: string[], permanentDays?: string[], clientType?: string, onDemand?: boolean, onDemandUpdatedBy?: string, onDemandUpdatedAt?: string }>;
+  clientOverrides?: Record<number, { visitFrequency?: number, isActive?: boolean, assignedRouteId?: number, permanentRouteId?: number, assignedDay?: string, permanentDay?: string, assignedDays?: string[], permanentDays?: string[], manualDayOverride?: boolean, clientType?: string, onDemand?: boolean, onDemandUpdatedBy?: string, onDemandUpdatedAt?: string }>;
   zoneOverrides?: Record<string, { assignedRouteId?: number, assignedDay?: string, assignedDays?: string[], visitFrequency?: number, routePerDay?: Record<string, number> }>;
   disabledZones?: string[];
   settings?: {
