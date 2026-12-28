@@ -34,6 +34,68 @@ import {
 } from 'lucide-react';
 import { AppState } from '../types';
 
+const FORECAST_DAYS = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'] as const;
+type ForecastDayName = (typeof FORECAST_DAYS)[number];
+const DAY_SHORT: Record<ForecastDayName, string> = {
+  Lunes: 'Lun',
+  Martes: 'Mar',
+  Miércoles: 'Mié',
+  Jueves: 'Jue',
+  Viernes: 'Vie',
+  Sábado: 'Sáb'
+};
+
+interface DailyProductForecast {
+  piezasVenta: number;
+  piezasProteccion: number;
+  piezasProduccion: number;
+  kgVenta: number;
+  kgProteccion: number;
+  kgProduccion: number;
+  montoVenta: number;
+}
+
+interface DailyCategoryForecast {
+  piezasVenta: number;
+  piezasProteccion: number;
+  piezasProduccion: number;
+  kgVenta: number;
+  kgProteccion: number;
+  kgProduccion: number;
+  litrosLeche: number;
+  montoVenta: number;
+}
+
+interface DailyForecastCategorySlice {
+  categoria: string;
+  cleanCategoria: string;
+  piezasVenta: number;
+  piezasProteccion: number;
+  piezasProduccion: number;
+  kgVenta: number;
+  kgProteccion: number;
+  kgProduccion: number;
+  litrosLeche: number;
+  montoVenta: number;
+  productosActivos: number;
+}
+
+interface DailyForecastSummary {
+  dia: ForecastDayName;
+  shortDia: string;
+  diasMuestreados: number;
+  porcentajeSemana: number;
+  piezasVenta: number;
+  piezasProteccion: number;
+  piezasProduccion: number;
+  kgVenta: number;
+  kgProteccion: number;
+  kgProduccion: number;
+  litrosLeche: number;
+  montoVenta: number;
+  categorias: DailyForecastCategorySlice[];
+}
+
 interface ProductDemandItem {
   productId: number;
   productName: string;
@@ -41,23 +103,35 @@ interface ProductDemandItem {
   cleanCategory: string;
   pesoUnitarioKg: number;
   piezasSemanalesBase: number;
+  piezasVentaSemanal: number;
+  piezasProteccionSemanal: number;
   piezasSemanalesProyectadas: number;
+  kgVentaSemanal: number;
+  kgProteccionSemanal: number;
   kgSemanalesProyectados: number;
   montoVentaBase: number;
+  montoVentaProyectada: number;
   empaques: string[];
   etiqueta: string;
   adicionales: string[];
   porcentajeCategoria: number;
+  porDia?: Record<ForecastDayName, DailyProductForecast>;
 }
 
 interface CategoryProductionForecast {
   categoria: string;
   cleanCategoria: string;
+  kgVentaProyectados: number;
+  kgProteccion: number;
   kgProyectados: number;
+  piezasVentaProyectadas: number;
+  piezasProteccion: number;
   piezasProyectadas: number;
+  montoVentaProyectada: number;
   porcentajeDelTotal: number;
   litrosLecheRequeridos: number;
   rendimientoLitrosPorKg: number;
+  porDia?: Record<ForecastDayName, DailyCategoryForecast>;
   productos: ProductDemandItem[];
 }
 
@@ -98,10 +172,16 @@ interface ForecastResponse {
   leadTimeDays: number;
   safetyDays: number;
   growthFactor: number;
+  inventoryBufferPct?: number;
   fechaCalculo: string;
   kpis: {
+    totalKgVenta?: number;
+    totalKgProteccion?: number;
     totalKgProduccion: number;
+    totalPiezasVenta?: number;
+    totalPiezasProteccion?: number;
     totalPiezasProduccion: number;
+    totalMontoVentaProyectada?: number;
     totalLitrosLeche: number;
     totalCategorias: number;
     totalProductosActivos: number;
@@ -109,6 +189,7 @@ interface ForecastResponse {
     costoTotalComprasSugeridas: number;
     coberturaPromedioDias: number;
   };
+  dailyBreakdown?: DailyForecastSummary[];
   productionByCategory: CategoryProductionForecast[];
   suppliesForecast: SupplyRequirementItem[];
   purchasesByProvider: ProviderPurchaseSummary[];
@@ -132,6 +213,10 @@ export default function ProductionForecastView({
   const [selectedPeriod, setSelectedPeriod] = useState<'last_week' | 'last_2_weeks' | 'last_4_weeks'>('last_4_weeks');
   const [leadTimeDays, setLeadTimeDays] = useState<number>(2.5);
   const [growthFactor, setGrowthFactor] = useState<number>(1.0);
+  const [inventoryBufferPct, setInventoryBufferPct] = useState<number>(10);
+  const [selectedDay, setSelectedDay] = useState<'all' | ForecastDayName>('all');
+  const [matrixUnit, setMatrixUnit] = useState<'kg' | 'pz'>('kg');
+  const [showZeroDaySkus, setShowZeroDaySkus] = useState<boolean>(false);
   const [searchTerm, setSearchTerm] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [supplyTypeFilter, setSupplyTypeFilter] = useState<'all' | 'ingrediente' | 'empaque' | 'etiqueta'>('all');
@@ -236,6 +321,7 @@ export default function ProductionForecastView({
         leadTimeDays: String(leadTimeDays),
         safetyDays: String(leadTimeDays),
         growthFactor: String(growthFactor),
+        inventoryBufferPct: String(inventoryBufferPct),
         force: force ? 'true' : 'false'
       });
 
@@ -270,7 +356,7 @@ export default function ProductionForecastView({
 
   useEffect(() => {
     fetchForecast();
-  }, [selectedPeriod, leadTimeDays, growthFactor]);
+  }, [selectedPeriod, leadTimeDays, growthFactor, inventoryBufferPct]);
 
   // Handle in-line SKU projection adjustment
   const handleOverrideChange = (prodId: number, val: string) => {
@@ -293,6 +379,7 @@ export default function ProductionForecastView({
   const handleResetOverrides = () => {
     setManualOverrides({});
     setGrowthFactor(1.0);
+    setInventoryBufferPct(10);
     fetchForecast(false);
   };
 
@@ -429,10 +516,10 @@ export default function ProductionForecastView({
               <span>Modelo de Planificación de la Demanda & Abasto</span>
             </div>
             <h1 className="text-2xl font-black text-slate-900 tracking-tight flex items-center gap-2.5">
-              <span>Pronóstico de Producción, Insumos y Compras</span>
+              <span>Pronóstico de Producción, Venta e Insumos</span>
             </h1>
             <p className="text-xs text-slate-500 mt-1">
-              Cálculo semanal basado en ritmo de ventas en Odoo y peso por producto. Garantiza abasto ininterrumpido considerando <span className="font-bold text-slate-700">tiempo de entrega de proveedores de 2 a 3 días</span> y pedidos semanales.
+              Desglose diario <span className="font-bold text-slate-700">Lunes a Sábado</span> por categoría y SKU basado en ventas reales de Odoo, con <span className="font-bold text-emerald-700">+{inventoryBufferPct}% de protección de inventario</span> y abasto de insumos (lead time {leadTimeDays} días).
             </p>
           </div>
 
@@ -483,6 +570,23 @@ export default function ProductionForecastView({
                 <option value="1.1">110% (+10% Alta)</option>
                 <option value="1.2">120% (+20% Pico)</option>
                 <option value="1.3">130% (+30%)</option>
+              </select>
+            </div>
+
+            {/* Protección de Inventario */}
+            <div className="flex items-center gap-1.5 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-1.5">
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
+              <span className="text-[11px] font-bold text-emerald-800">Protección Inv:</span>
+              <select
+                value={inventoryBufferPct}
+                onChange={(e) => setInventoryBufferPct(parseFloat(e.target.value))}
+                className="bg-transparent text-xs font-black text-emerald-900 outline-none cursor-pointer font-mono"
+              >
+                <option value="0">0% (Sin colchón)</option>
+                <option value="5">+5%</option>
+                <option value="10">+10% (Rec.)</option>
+                <option value="15">+15%</option>
+                <option value="20">+20%</option>
               </select>
             </div>
 
@@ -567,32 +671,32 @@ export default function ProductionForecastView({
 
       {/* KPI CARDS RESUMEN EJECUTIVO */}
       {data?.kpis && (
-        <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-5 gap-3.5">
-          {/* Leche Total */}
+        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
+          {/* Venta Semanal Proyectada */}
           <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm relative overflow-hidden">
             <div className="flex items-center justify-between text-slate-500 mb-1">
-              <span className="text-[10px] font-bold uppercase tracking-wider">Leche Requerida</span>
-              <Milk className="w-4 h-4 text-sky-500" />
+              <span className="text-[10px] font-bold uppercase tracking-wider">Venta Proyectada</span>
+              <DollarSign className="w-4 h-4 text-emerald-500" />
             </div>
-            <div className="text-xl md:text-2xl font-black text-slate-900 font-mono">
-              {formatNumber(data.kpis.totalLitrosLeche, 0)} <span className="text-xs font-normal text-slate-500">L</span>
+            <div className="text-lg md:text-xl font-black text-slate-900 font-mono">
+              {formatMoney(data.kpis.totalMontoVentaProyectada || 0)}
             </div>
-            <div className="text-[10px] text-slate-400 mt-1">
-              Rendimiento promedio general
+            <div className="text-[10px] text-slate-500 mt-1 font-mono">
+              {formatNumber(data.kpis.totalKgVenta ?? data.kpis.totalKgProduccion, 1)} kg · {formatNumber(data.kpis.totalPiezasVenta ?? data.kpis.totalPiezasProduccion, 0)} pz
             </div>
           </div>
 
-          {/* Producción Total Kg */}
-          <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm relative overflow-hidden">
-            <div className="flex items-center justify-between text-slate-500 mb-1">
-              <span className="text-[10px] font-bold uppercase tracking-wider">Producción Semanal</span>
+          {/* Producción Total Kg (+ Protección Inventario) */}
+          <div className="bg-white p-4 rounded-2xl border border-indigo-200/80 shadow-sm relative overflow-hidden">
+            <div className="flex items-center justify-between text-indigo-700 mb-1">
+              <span className="text-[10px] font-bold uppercase tracking-wider">Producción (+{data.inventoryBufferPct ?? inventoryBufferPct}%)</span>
               <Package className="w-4 h-4 text-indigo-500" />
             </div>
-            <div className="text-xl md:text-2xl font-black text-slate-900 font-mono">
+            <div className="text-lg md:text-xl font-black text-indigo-950 font-mono">
               {formatNumber(data.kpis.totalKgProduccion, 1)} <span className="text-xs font-normal text-slate-500">kg</span>
             </div>
-            <div className="text-[10px] text-indigo-600 font-bold mt-1">
-              {data.kpis.totalCategorias} categorías lácteas
+            <div className="text-[10px] text-emerald-700 font-bold mt-1">
+              +{formatNumber(data.kpis.totalKgProteccion || 0, 1)} kg colchón inv.
             </div>
           </div>
 
@@ -602,11 +706,25 @@ export default function ProductionForecastView({
               <span className="text-[10px] font-bold uppercase tracking-wider">Piezas a Empacar</span>
               <Boxes className="w-4 h-4 text-purple-500" />
             </div>
-            <div className="text-xl md:text-2xl font-black text-slate-900 font-mono">
+            <div className="text-lg md:text-xl font-black text-slate-900 font-mono">
               {formatNumber(data.kpis.totalPiezasProduccion, 0)} <span className="text-xs font-normal text-slate-500">pz</span>
             </div>
             <div className="text-[10px] text-slate-400 mt-1">
-              {data.kpis.totalProductosActivos} SKUs en movimiento
+              +{formatNumber(data.kpis.totalPiezasProteccion || 0, 0)} pz prot. · {data.kpis.totalProductosActivos} SKUs
+            </div>
+          </div>
+
+          {/* Leche Total */}
+          <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm relative overflow-hidden">
+            <div className="flex items-center justify-between text-slate-500 mb-1">
+              <span className="text-[10px] font-bold uppercase tracking-wider">Leche Requerida</span>
+              <Milk className="w-4 h-4 text-sky-500" />
+            </div>
+            <div className="text-lg md:text-xl font-black text-slate-900 font-mono">
+              {formatNumber(data.kpis.totalLitrosLeche, 0)} <span className="text-xs font-normal text-slate-500">L</span>
+            </div>
+            <div className="text-[10px] text-slate-400 mt-1">
+              {data.kpis.totalCategorias} categorías lácteas
             </div>
           </div>
 
@@ -616,21 +734,21 @@ export default function ProductionForecastView({
               <span className="text-[10px] font-bold uppercase tracking-wider">Insumos en Alerta</span>
               <AlertTriangle className={`w-4 h-4 ${data.kpis.totalInsumosAlerta > 0 ? 'text-amber-500' : 'text-emerald-500'}`} />
             </div>
-            <div className={`text-xl md:text-2xl font-black font-mono ${data.kpis.totalInsumosAlerta > 0 ? 'text-amber-600' : 'text-emerald-600'}`}>
+            <div className={`text-lg md:text-xl font-black font-mono ${data.kpis.totalInsumosAlerta > 0 ? 'text-amber-600' : 'text-emerald-600'}`}>
               {data.kpis.totalInsumosAlerta} <span className="text-xs font-normal text-slate-500">ítems</span>
             </div>
             <div className="text-[10px] text-amber-700 font-bold mt-1">
-              Lead time 2 a 3 días
+              Lead time {leadTimeDays} días
             </div>
           </div>
 
           {/* Inversión en Compras */}
-          <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm relative overflow-hidden col-span-2 md:col-span-1">
+          <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm relative overflow-hidden">
             <div className="flex items-center justify-between text-slate-500 mb-1">
               <span className="text-[10px] font-bold uppercase tracking-wider">Compras Sugeridas</span>
               <ShoppingCart className="w-4 h-4 text-emerald-500" />
             </div>
-            <div className="text-xl md:text-2xl font-black text-emerald-700 font-mono">
+            <div className="text-lg md:text-xl font-black text-emerald-700 font-mono">
               {formatMoney(data.kpis.costoTotalComprasSugeridas)}
             </div>
             <div className="text-[10px] text-emerald-700 font-bold mt-1">
@@ -776,45 +894,314 @@ export default function ProductionForecastView({
         </div>
       </div>
 
-      {/* CONTENIDO 1: PRONÓSTICO DE PRODUCCIÓN POR CATEGORÍA */}
+      {/* CONTENIDO 1: PRONÓSTICO DE PRODUCCIÓN Y VENTA (DESGLOSE DIARIO + CATEGORÍA + SKU) */}
       {activeTab === 'production' && (
         <div className="space-y-4">
+          {/* SELECTOR DE DÍA DE LA SEMANA (LUNES A SÁBADO + SEMANA COMPLETA) */}
+          {data?.dailyBreakdown && data.dailyBreakdown.length > 0 && (
+            <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-black text-slate-900 flex items-center gap-2">
+                    <Calendar className="w-4 h-4 text-indigo-600" />
+                    <span>Desglose Diario de Producción y Venta (Lunes a Sábado)</span>
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    Pulsa un día para filtrar categorías y SKUs exactamente a ese día. Incluye <b className="text-emerald-700">+{data.inventoryBufferPct ?? inventoryBufferPct}% de protección de inventario</b> sobre la venta proyectada.
+                  </p>
+                </div>
+                {selectedDay !== 'all' && (
+                  <div className="flex items-center gap-2">
+                    <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-600 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={showZeroDaySkus}
+                        onChange={(e) => setShowZeroDaySkus(e.target.checked)}
+                        className="rounded border-slate-300"
+                      />
+                      <span>Mostrar SKUs en 0</span>
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedDay('all')}
+                      className="px-3 py-1.5 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-slate-800 transition-colors"
+                    >
+                      Ver Semana Completa
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5">
+                {/* Tarjeta Semana Completa */}
+                <button
+                  type="button"
+                  onClick={() => setSelectedDay('all')}
+                  className={`text-left p-3 rounded-2xl border transition-all ${
+                    selectedDay === 'all'
+                      ? 'bg-indigo-600 text-white border-indigo-600 shadow-md ring-2 ring-indigo-200'
+                      : 'bg-slate-50 hover:bg-slate-100 text-slate-800 border-slate-200'
+                  }`}
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-black">Semana</span>
+                    <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full ${selectedDay === 'all' ? 'bg-white/20 text-white' : 'bg-indigo-100 text-indigo-700'}`}>
+                      100%
+                    </span>
+                  </div>
+                  <div className="mt-1.5 font-mono font-black text-sm">
+                    {formatNumber(data.kpis.totalKgProduccion, 1)} kg
+                  </div>
+                  <div className={`text-[10px] font-mono ${selectedDay === 'all' ? 'text-indigo-100' : 'text-slate-500'}`}>
+                    {formatNumber(data.kpis.totalPiezasProduccion, 0)} pz · {formatNumber(data.kpis.totalLitrosLeche, 0)} L
+                  </div>
+                  <div className={`text-[10px] font-bold mt-1 pt-1 border-t ${selectedDay === 'all' ? 'border-white/20 text-emerald-200' : 'border-slate-200 text-emerald-700'}`}>
+                    Venta: {formatMoney(data.kpis.totalMontoVentaProyectada || 0)}
+                  </div>
+                </button>
+
+                {/* Tarjetas Lunes a Sábado */}
+                {data.dailyBreakdown.map((d) => {
+                  const isActive = selectedDay === d.dia;
+                  return (
+                    <button
+                      key={d.dia}
+                      type="button"
+                      onClick={() => setSelectedDay(d.dia)}
+                      className={`text-left p-3 rounded-2xl border transition-all ${
+                        isActive
+                          ? 'bg-indigo-600 text-white border-indigo-600 shadow-md ring-2 ring-indigo-200'
+                          : 'bg-white hover:bg-indigo-50/50 text-slate-800 border-slate-200'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-black">{d.dia}</span>
+                        <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full ${isActive ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-600'}`}>
+                          {d.porcentajeSemana}%
+                        </span>
+                      </div>
+                      <div className="mt-1.5 font-mono font-black text-sm">
+                        {formatNumber(d.kgProduccion, 1)} kg
+                      </div>
+                      <div className={`text-[10px] font-mono ${isActive ? 'text-indigo-100' : 'text-slate-500'}`}>
+                        {formatNumber(d.piezasProduccion, 0)} pz · {formatNumber(d.litrosLeche, 0)} L
+                      </div>
+                      <div className={`text-[10px] font-bold mt-1 pt-1 border-t ${isActive ? 'border-white/20 text-emerald-200' : 'border-slate-100 text-emerald-700'}`}>
+                        Vta: {formatMoney(d.montoVenta)}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* MATRIZ DIARIA POR CATEGORÍA (SOLO EN VISTA SEMANA COMPLETA) */}
+          {selectedDay === 'all' && filteredCategories.length > 0 && (
+            <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+              <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-xs font-black uppercase tracking-wider text-slate-800 flex items-center gap-1.5">
+                    <Layers className="w-4 h-4 text-indigo-600" />
+                    <span>Matriz Diaria por Categoría (Producción con +{data?.inventoryBufferPct ?? inventoryBufferPct}% Protección)</span>
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    Resumen rápido por día de la semana para planeación de tinas y empaque. Haz clic en cualquier día arriba o expande una categoría abajo para ver SKU por SKU.
+                  </p>
+                </div>
+                <div className="inline-flex rounded-xl bg-slate-200/70 p-0.5 text-[11px] font-bold">
+                  <button
+                    type="button"
+                    onClick={() => setMatrixUnit('kg')}
+                    className={`px-3 py-1 rounded-lg transition-all ${matrixUnit === 'kg' ? 'bg-white text-indigo-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'}`}
+                  >
+                    Ver en Kg
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMatrixUnit('pz')}
+                    className={`px-3 py-1 rounded-lg transition-all ${matrixUnit === 'pz' ? 'bg-white text-indigo-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'}`}
+                  >
+                    Ver en Piezas
+                  </button>
+                </div>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs text-left border-collapse">
+                  <thead>
+                    <tr className="bg-slate-50/80 text-[11px] font-bold text-slate-600 border-b border-slate-200">
+                      <th className="px-3 py-2.5">Categoría</th>
+                      {FORECAST_DAYS.map((dia) => (
+                        <th key={dia} className="px-2.5 py-2.5 text-right">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedDay(dia)}
+                            className="hover:text-indigo-700 underline-offset-2 hover:underline"
+                            title={`Filtrar solo ${dia}`}
+                          >
+                            {DAY_SHORT[dia]}
+                          </button>
+                        </th>
+                      ))}
+                      <th className="px-3 py-2.5 text-right text-slate-500">Venta Sem.</th>
+                      <th className="px-3 py-2.5 text-right text-emerald-700">+{data?.inventoryBufferPct ?? inventoryBufferPct}%</th>
+                      <th className="px-3 py-2.5 text-right text-indigo-900">Prod. Semanal</th>
+                      <th className="px-3 py-2.5 text-right text-sky-800">Leche (L)</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 font-mono">
+                    {filteredCategories.map((cat) => (
+                      <tr key={`mat-${cat.cleanCategoria}`} className="hover:bg-indigo-50/30 transition-colors">
+                        <td className="px-3 py-2 font-sans font-bold text-slate-900 whitespace-nowrap">
+                          {cat.cleanCategoria}
+                        </td>
+                        {FORECAST_DAYS.map((dia) => {
+                          const cd = cat.porDia?.[dia];
+                          const val = matrixUnit === 'kg' ? (cd?.kgProduccion || 0) : (cd?.piezasProduccion || 0);
+                          return (
+                            <td key={dia} className={`px-2.5 py-2 text-right ${val > 0 ? 'text-slate-800 font-semibold' : 'text-slate-300'}`}>
+                              {val > 0 ? (matrixUnit === 'kg' ? formatNumber(val, 1) : formatNumber(val, 0)) : '—'}
+                            </td>
+                          );
+                        })}
+                        <td className="px-3 py-2 text-right text-slate-500">
+                          {matrixUnit === 'kg'
+                            ? `${formatNumber(cat.kgVentaProyectados ?? cat.kgProyectados, 1)} kg`
+                            : `${formatNumber(cat.piezasVentaProyectadas ?? cat.piezasProyectadas, 0)} pz`}
+                        </td>
+                        <td className="px-3 py-2 text-right text-emerald-700 font-bold">
+                          +{matrixUnit === 'kg'
+                            ? `${formatNumber(cat.kgProteccion || 0, 1)}`
+                            : `${formatNumber(cat.piezasProteccion || 0, 0)}`}
+                        </td>
+                        <td className="px-3 py-2 text-right font-black text-indigo-950">
+                          {matrixUnit === 'kg'
+                            ? `${formatNumber(cat.kgProyectados, 1)} kg`
+                            : `${formatNumber(cat.piezasProyectadas, 0)} pz`}
+                        </td>
+                        <td className="px-3 py-2 text-right font-bold text-sky-800">
+                          {formatNumber(cat.litrosLecheRequeridos, 0)} L
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                  {data?.dailyBreakdown && (
+                    <tfoot>
+                      <tr className="bg-indigo-50/60 border-t-2 border-indigo-200 font-mono font-black text-slate-900">
+                        <td className="px-3 py-2.5 font-sans">TOTAL GENERAL</td>
+                        {data.dailyBreakdown.map((d) => (
+                          <td key={`tot-${d.dia}`} className="px-2.5 py-2.5 text-right text-indigo-950">
+                            {matrixUnit === 'kg' ? formatNumber(d.kgProduccion, 1) : formatNumber(d.piezasProduccion, 0)}
+                          </td>
+                        ))}
+                        <td className="px-3 py-2.5 text-right text-slate-600">
+                          {matrixUnit === 'kg'
+                            ? `${formatNumber(data.kpis.totalKgVenta ?? data.kpis.totalKgProduccion, 1)} kg`
+                            : `${formatNumber(data.kpis.totalPiezasVenta ?? data.kpis.totalPiezasProduccion, 0)} pz`}
+                        </td>
+                        <td className="px-3 py-2.5 text-right text-emerald-700">
+                          +{matrixUnit === 'kg'
+                            ? formatNumber(data.kpis.totalKgProteccion || 0, 1)
+                            : formatNumber(data.kpis.totalPiezasProteccion || 0, 0)}
+                        </td>
+                        <td className="px-3 py-2.5 text-right text-indigo-950">
+                          {matrixUnit === 'kg'
+                            ? `${formatNumber(data.kpis.totalKgProduccion, 1)} kg`
+                            : `${formatNumber(data.kpis.totalPiezasProduccion, 0)} pz`}
+                        </td>
+                        <td className="px-3 py-2.5 text-right text-sky-900">
+                          {formatNumber(data.kpis.totalLitrosLeche, 0)} L
+                        </td>
+                      </tr>
+                    </tfoot>
+                  )}
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* AVISO CUANDO SE FILTRA UN DÍA ESPECÍFICO */}
+          {selectedDay !== 'all' && (
+            <div className="px-4 py-3 bg-indigo-50 border border-indigo-200 rounded-2xl flex flex-wrap items-center justify-between gap-2 text-xs text-indigo-950">
+              <div className="flex items-center gap-2">
+                <Calendar className="w-4 h-4 text-indigo-600 shrink-0" />
+                <span>
+                  Mostrando programación detallada por categoría y SKU para el <b className="uppercase">{selectedDay}</b> (Venta proyectada + <b>{data?.inventoryBufferPct ?? inventoryBufferPct}% protección de inventario</b>).
+                </span>
+              </div>
+              <span className="text-[11px] text-indigo-700 font-semibold">
+                Para ajustar piezas manualmente a nivel semanal, cambia a "Semana".
+              </span>
+            </div>
+          )}
+
+          {/* ACORDEONES POR CATEGORÍA Y SKU */}
           {filteredCategories.map((cat) => {
             const isExpanded = expandedCategories[cat.cleanCategoria] !== false;
+            const dayCat = selectedDay !== 'all' ? cat.porDia?.[selectedDay] : null;
+            const catKgProd = dayCat ? dayCat.kgProduccion : cat.kgProyectados;
+            const catKgVenta = dayCat ? dayCat.kgVenta : (cat.kgVentaProyectados ?? cat.kgProyectados);
+            const catKgProt = dayCat ? dayCat.kgProteccion : (cat.kgProteccion || 0);
+            const catPiezasProd = dayCat ? dayCat.piezasProduccion : cat.piezasProyectadas;
+            const catLeche = dayCat ? dayCat.litrosLeche : cat.litrosLecheRequeridos;
+            const catMontoVenta = dayCat ? dayCat.montoVenta : (cat.montoVentaProyectada || 0);
+
+            const visibleProducts = selectedDay === 'all' || showZeroDaySkus
+              ? cat.productos
+              : cat.productos.filter((p) => (p.porDia?.[selectedDay]?.piezasProduccion || 0) > 0 || (p.porDia?.[selectedDay]?.piezasVenta || 0) > 0);
+
+            if (selectedDay !== 'all' && !showZeroDaySkus && visibleProducts.length === 0) {
+              return null;
+            }
 
             return (
               <div key={cat.cleanCategoria} className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
                 {/* Cabecera de Categoría */}
-                <div 
+                <div
                   onClick={() => toggleCategoryExpand(cat.cleanCategoria)}
-                  className="p-4 bg-slate-50/70 hover:bg-slate-100/70 cursor-pointer flex items-center justify-between transition-colors border-b border-slate-200"
+                  className="p-4 bg-slate-50/70 hover:bg-slate-100/70 cursor-pointer flex flex-wrap items-center justify-between gap-3 transition-colors border-b border-slate-200"
                 >
                   <div className="flex items-center gap-3">
                     <div className="w-10 h-10 rounded-xl bg-indigo-100 text-indigo-700 flex items-center justify-center font-black text-sm">
                       {cat.cleanCategoria.slice(0, 2).toUpperCase()}
                     </div>
                     <div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <h3 className="font-black text-slate-900 text-base">{cat.cleanCategoria}</h3>
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-indigo-100 text-indigo-800">
-                          {cat.porcentajeDelTotal}% de producción
+                        {selectedDay !== 'all' ? (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-indigo-600 text-white">
+                            {selectedDay}
+                          </span>
+                        ) : (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-indigo-100 text-indigo-800">
+                            {cat.porcentajeDelTotal}% de producción
+                          </span>
+                        )}
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200">
+                          Venta Est: {formatMoney(catMontoVenta)}
                         </span>
                       </div>
-                      <div className="text-xs text-slate-500 mt-0.5 flex items-center gap-3">
-                        <span>{cat.productos.length} productos</span>
+                      <div className="text-xs text-slate-500 mt-0.5 flex flex-wrap items-center gap-2.5">
+                        <span>{visibleProducts.length} SKUs</span>
                         <span>•</span>
-                        <span className="font-mono">{formatNumber(cat.piezasProyectadas, 0)} piezas</span>
+                        <span className="font-mono">{formatNumber(catPiezasProd, 0)} pz</span>
                         <span>•</span>
-                        <span className="font-mono text-sky-800 font-bold">Leche: {formatNumber(cat.litrosLecheRequeridos, 0)} L</span>
+                        <span className="font-mono text-sky-800 font-bold">Leche: {formatNumber(catLeche, 0)} L</span>
+                        <span>•</span>
+                        <span className="font-mono text-emerald-700 font-semibold">
+                          Vta {formatNumber(catKgVenta, 1)} kg + Prot. {formatNumber(catKgProt, 1)} kg
+                        </span>
                       </div>
                     </div>
                   </div>
 
                   <div className="flex items-center gap-4">
                     <div className="text-right">
-                      <div className="text-xs text-slate-400 font-bold uppercase">Kg Proyectados</div>
+                      <div className="text-[10px] text-slate-400 font-bold uppercase">
+                        {selectedDay === 'all' ? 'Kg Prod. Semanal' : `Kg Prod. ${selectedDay}`}
+                      </div>
                       <div className="font-mono font-black text-lg text-slate-900">
-                        {formatNumber(cat.kgProyectados, 1)} kg
+                        {formatNumber(catKgProd, 1)} kg
                       </div>
                     </div>
                     <div className="p-1 rounded-lg text-slate-400 hover:text-slate-600">
@@ -826,74 +1213,168 @@ export default function ProductionForecastView({
                 {/* Desglose de Productos en la Categoría */}
                 {isExpanded && (
                   <div className="overflow-x-auto">
-                    <table className="w-full text-xs text-left border-collapse">
-                      <thead>
-                        <tr className="bg-slate-50 font-bold text-slate-600 text-[11px] border-b border-slate-200">
-                          <th className="p-3">Producto / Presentación</th>
-                          <th className="p-3 text-center">Peso Unitario</th>
-                          <th className="p-3 text-center">Venta Base Semanal</th>
-                          <th className="p-3 text-center">Proyección Semanal</th>
-                          <th className="p-3 text-right">Kg Proyectados</th>
-                          <th className="p-3 text-right">% Categoría</th>
-                          <th className="p-3">Materiales de Empaque</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100 font-mono">
-                        {cat.productos.map(p => {
-                          const isOverridden = manualOverrides[p.productId] !== undefined;
-
-                          return (
-                            <tr key={p.productId} className={`hover:bg-slate-50/60 transition-colors ${isOverridden ? 'bg-amber-50/40' : ''}`}>
-                              <td className="p-3 font-sans">
-                                <div className="font-bold text-slate-900 text-xs">{p.productName}</div>
-                                {p.etiqueta && (
-                                  <div className="text-[10px] text-slate-400">🏷️ {p.etiqueta}</div>
-                                )}
-                              </td>
-                              <td className="p-3 text-center text-slate-700 font-bold">
-                                {formatNumber(p.pesoUnitarioKg, 3)} kg
-                              </td>
-                              <td className="p-3 text-center text-slate-500">
-                                {p.piezasSemanalesBase} pz
-                              </td>
-                              <td className="p-3 text-center">
-                                <div className="inline-flex items-center gap-1">
-                                  <input
-                                    type="number"
-                                    min="0"
-                                    value={manualOverrides[p.productId] !== undefined ? manualOverrides[p.productId] : p.piezasSemanalesProyectadas}
-                                    onChange={(e) => handleOverrideChange(p.productId, e.target.value)}
-                                    className={`w-20 px-2 py-1 text-center font-bold font-mono rounded-lg border text-xs outline-none focus:ring-2 focus:ring-indigo-500 ${
-                                      isOverridden ? 'bg-amber-100 border-amber-300 text-amber-900' : 'bg-white border-slate-200 text-slate-800'
-                                    }`}
-                                  />
-                                  <span className="text-[10px] text-slate-400 font-sans">pz</span>
-                                </div>
-                              </td>
-                              <td className="p-3 text-right font-black text-slate-900">
-                                {formatNumber(p.kgSemanalesProyectados, 1)} kg
-                              </td>
-                              <td className="p-3 text-right text-slate-600 font-bold">
-                                {p.porcentajeCategoria}%
-                              </td>
-                              <td className="p-3 font-sans">
-                                {p.empaques && p.empaques.length > 0 ? (
-                                  <div className="flex flex-wrap gap-1">
-                                    {p.empaques.map(emp => (
-                                      <span key={emp} className="px-1.5 py-0.5 bg-slate-100 text-slate-700 rounded text-[10px]">
-                                        {emp}
-                                      </span>
-                                    ))}
+                    {selectedDay === 'all' ? (
+                      <table className="w-full text-xs text-left border-collapse">
+                        <thead>
+                          <tr className="bg-slate-50 font-bold text-slate-600 text-[11px] border-b border-slate-200">
+                            <th className="p-2.5">Producto / SKU</th>
+                            <th className="p-2.5 text-center">Peso</th>
+                            <th className="p-2.5 text-center text-slate-500">Vta Sem.</th>
+                            <th className="p-2.5 text-center text-emerald-700">+{data?.inventoryBufferPct ?? inventoryBufferPct}%</th>
+                            <th className="p-2.5 text-center text-indigo-900">Prod. Semanal</th>
+                            {FORECAST_DAYS.map((dia) => (
+                              <th key={dia} className="p-2 text-center bg-indigo-50/40 text-indigo-900 border-l border-slate-200/70">
+                                {DAY_SHORT[dia]}
+                              </th>
+                            ))}
+                            <th className="p-2.5 text-right border-l border-slate-200/70">Kg Prod.</th>
+                            <th className="p-2.5">Empaque</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 font-mono">
+                          {visibleProducts.map((p) => {
+                            const isOverridden = manualOverrides[p.productId] !== undefined;
+                            return (
+                              <tr key={p.productId} className={`hover:bg-slate-50/60 transition-colors ${isOverridden ? 'bg-amber-50/40' : ''}`}>
+                                <td className="p-2.5 font-sans min-w-[180px]">
+                                  <div className="font-bold text-slate-900 text-xs">{p.productName}</div>
+                                  <div className="text-[10px] text-slate-400">
+                                    Vta Est: {formatMoney(p.montoVentaProyectada ?? p.montoVentaBase)}
+                                    {p.etiqueta ? ` · 🏷️ ${p.etiqueta}` : ''}
                                   </div>
-                                ) : (
-                                  <span className="text-slate-400 text-[10px]">Sin empaque configurado</span>
-                                )}
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
+                                </td>
+                                <td className="p-2.5 text-center text-slate-700 font-bold whitespace-nowrap">
+                                  {formatNumber(p.pesoUnitarioKg, 2)} kg
+                                </td>
+                                <td className="p-2.5 text-center text-slate-500 whitespace-nowrap">
+                                  {p.piezasVentaSemanal ?? p.piezasSemanalesBase} pz
+                                </td>
+                                <td className="p-2.5 text-center text-emerald-700 font-bold whitespace-nowrap">
+                                  +{p.piezasProteccionSemanal || 0}
+                                </td>
+                                <td className="p-2.5 text-center whitespace-nowrap">
+                                  <div className="inline-flex items-center gap-1">
+                                    <input
+                                      type="number"
+                                      min="0"
+                                      value={manualOverrides[p.productId] !== undefined ? manualOverrides[p.productId] : p.piezasSemanalesProyectadas}
+                                      onChange={(e) => handleOverrideChange(p.productId, e.target.value)}
+                                      className={`w-16 px-1.5 py-1 text-center font-bold font-mono rounded-lg border text-xs outline-none focus:ring-2 focus:ring-indigo-500 ${
+                                        isOverridden ? 'bg-amber-100 border-amber-300 text-amber-900' : 'bg-white border-slate-200 text-slate-800'
+                                      }`}
+                                    />
+                                    <span className="text-[10px] text-slate-400 font-sans">pz</span>
+                                  </div>
+                                </td>
+                                {FORECAST_DAYS.map((dia) => {
+                                  const dRow = p.porDia?.[dia];
+                                  const dPz = dRow?.piezasProduccion || 0;
+                                  const dKg = dRow?.kgProduccion || 0;
+                                  return (
+                                    <td
+                                      key={dia}
+                                      className={`p-2 text-center border-l border-slate-100 ${dPz > 0 ? 'bg-indigo-50/20 text-slate-900' : 'text-slate-300'}`}
+                                      title={dRow ? `${dia}: Venta ${dRow.piezasVenta} pz + Prot. ${dRow.piezasProteccion} pz = ${dRow.piezasProduccion} pz (${formatNumber(dRow.kgProduccion, 1)} kg)` : dia}
+                                    >
+                                      {dPz > 0 ? (
+                                        <div>
+                                          <div className="font-bold text-[11px]">{dPz} pz</div>
+                                          <div className="text-[9px] text-slate-400">{formatNumber(dKg, 1)}k</div>
+                                        </div>
+                                      ) : (
+                                        '—'
+                                      )}
+                                    </td>
+                                  );
+                                })}
+                                <td className="p-2.5 text-right font-black text-slate-900 border-l border-slate-100 whitespace-nowrap">
+                                  {formatNumber(p.kgSemanalesProyectados, 1)} kg
+                                </td>
+                                <td className="p-2.5 font-sans">
+                                  {p.empaques && p.empaques.length > 0 ? (
+                                    <div className="flex flex-wrap gap-1">
+                                      {p.empaques.map((emp) => (
+                                        <span key={emp} className="px-1.5 py-0.5 bg-slate-100 text-slate-700 rounded text-[10px]">
+                                          {emp}
+                                        </span>
+                                      ))}
+                                    </div>
+                                  ) : (
+                                    <span className="text-slate-400 text-[10px]">—</span>
+                                  )}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    ) : (
+                      /* TABLA ENFOCADA AL DÍA SELECCIONADO (EJ. LUNES, MARTES...) */
+                      <table className="w-full text-xs text-left border-collapse">
+                        <thead>
+                          <tr className="bg-slate-50 font-bold text-slate-600 text-[11px] border-b border-slate-200">
+                            <th className="p-3">Producto / SKU ({selectedDay})</th>
+                            <th className="p-3 text-center">Peso Unit.</th>
+                            <th className="p-3 text-center text-slate-500">Venta {DAY_SHORT[selectedDay]}</th>
+                            <th className="p-3 text-center text-emerald-700">+{data?.inventoryBufferPct ?? inventoryBufferPct}% Prot.</th>
+                            <th className="p-3 text-center text-indigo-900">Producir {DAY_SHORT[selectedDay]}</th>
+                            <th className="p-3 text-right">Kg Producir</th>
+                            <th className="p-3 text-right text-emerald-800">Venta Est. ($)</th>
+                            <th className="p-3">Materiales de Empaque</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 font-mono">
+                          {visibleProducts.map((p) => {
+                            const dRow = p.porDia?.[selectedDay];
+                            return (
+                              <tr key={`${p.productId}-${selectedDay}`} className="hover:bg-slate-50/60 transition-colors">
+                                <td className="p-3 font-sans">
+                                  <div className="font-bold text-slate-900 text-xs">{p.productName}</div>
+                                  {p.etiqueta && (
+                                    <div className="text-[10px] text-slate-400">🏷️ {p.etiqueta}</div>
+                                  )}
+                                </td>
+                                <td className="p-3 text-center text-slate-700 font-bold">
+                                  {formatNumber(p.pesoUnitarioKg, 3)} kg
+                                </td>
+                                <td className="p-3 text-center text-slate-600">
+                                  {dRow?.piezasVenta || 0} pz
+                                  <div className="text-[10px] text-slate-400">{formatNumber(dRow?.kgVenta || 0, 1)} kg</div>
+                                </td>
+                                <td className="p-3 text-center text-emerald-700 font-bold">
+                                  +{dRow?.piezasProteccion || 0} pz
+                                  <div className="text-[10px] text-emerald-600">+{formatNumber(dRow?.kgProteccion || 0, 1)} kg</div>
+                                </td>
+                                <td className="p-3 text-center">
+                                  <span className="inline-flex items-center px-2.5 py-1 rounded-lg bg-indigo-100 text-indigo-900 font-black text-xs">
+                                    {dRow?.piezasProduccion || 0} pz
+                                  </span>
+                                </td>
+                                <td className="p-3 text-right font-black text-slate-900">
+                                  {formatNumber(dRow?.kgProduccion || 0, 1)} kg
+                                </td>
+                                <td className="p-3 text-right font-bold text-emerald-700">
+                                  {formatMoney(dRow?.montoVenta || 0)}
+                                </td>
+                                <td className="p-3 font-sans">
+                                  {p.empaques && p.empaques.length > 0 ? (
+                                    <div className="flex flex-wrap gap-1">
+                                      {p.empaques.map((emp) => (
+                                        <span key={emp} className="px-1.5 py-0.5 bg-slate-100 text-slate-700 rounded text-[10px]">
+                                          {emp}
+                                        </span>
+                                      ))}
+                                    </div>
+                                  ) : (
+                                    <span className="text-slate-400 text-[10px]">Sin empaque configurado</span>
+                                  )}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    )}
                   </div>
                 )}
               </div>

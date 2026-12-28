@@ -3667,6 +3667,9 @@ async function startServer() {
       const leadTimeDays = req.query.leadTimeDays ? parseFloat(req.query.leadTimeDays as string) : 2.5;
       const safetyDays = req.query.safetyDays ? parseFloat(req.query.safetyDays as string) : 2.5;
       const growthFactor = req.query.growthFactor ? parseFloat(req.query.growthFactor as string) : 1.0;
+      const inventoryBufferPct = req.query.inventoryBufferPct !== undefined
+        ? parseFloat(req.query.inventoryBufferPct as string)
+        : 10;
       const forceRefresh = req.query.force === 'true';
 
       let manualOverrides: Record<string, number> = {};
@@ -3681,6 +3684,7 @@ async function startServer() {
         leadTimeDays,
         safetyDays,
         growthFactor,
+        inventoryBufferPct: Number.isFinite(inventoryBufferPct) ? inventoryBufferPct : 10,
         manualOverrides,
         forceRefresh
       });
