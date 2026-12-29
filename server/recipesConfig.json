@@ -476,20 +476,20 @@
     },
     {
       "id": "yogurt",
-      "nombre": "Yogurt (Base Industrial)",
+      "nombre": "Yogurt (5 Momentos · LT-PRO-04)",
       "familyId": "yogurt",
       "lineaLabel": "Línea 7 · Yogurt",
       "formatoCodigo": "LT-PRO-04",
-      "configCategories": ["Yogurt"],
+      "configCategories": ["Yogurt", "All / Yogurt / Yogurt Litro", "All / Yogurt / Yogurt medio", "All / Yogurt / Yogurt trescientos"],
       "baseIngredientName": "leche entera",
       "baseUnit": "lt",
       "baseLabel": "Litros de leche entera",
       "defaultBatchSize": 200,
-      "yieldPer100Base": 110.0,
-      "yieldMinPer100": 100.0,
-      "yieldMaxPer100": 122.0,
-      "outputUnit": "lt",
-      "isIndustryBase": true,
+      "yieldPer100Base": 105.0,
+      "yieldMinPer100": 95.0,
+      "yieldMaxPer100": 120.0,
+      "outputUnit": "kg",
+      "isIndustryBase": false,
       "saborizantesSugeridos": [
         { "name": "Mermelada Fresa", "per100Base": 10.0, "unit": "kg" },
         { "name": "Mermelada durazno", "per100Base": 10.0, "unit": "kg" },
@@ -499,12 +499,12 @@
         { "name": "Mermelada mora azul", "per100Base": 10.0, "unit": "kg" },
         { "name": "Mermelada Nuez", "per100Base": 10.0, "unit": "kg" }
       ],
-      "notes": "Base estándar de la industria láctea (Yogurt batido/bebible). Editable desde Gerencia/Admin en cuanto definan su receta oficial.",
+      "notes": "Proceso 5 Momentos (LT-PRO-04): M1 Producción (60 °C mezclado → 70 °C homogeneización + RPM → 78 °C × 5 min pasteurización → 44 °C inoculación; solo Leche en Polvo, Mix yogurt, Cultivo y Natamicina) · M2 Fermentado hasta 24 h (c/2 h) · M3 Refrigerar ≤ 4 °C · M4 Especializar con 1ª merma · M5 Empacar 300 g / 500 g / 1 kg.",
       "ingredients": [
-        { "name": "Leche en Polvo", "aliases": ["Leche en polvo"], "per100Base": 3.0, "unit": "kg", "required": true, "minPer100": 2.0, "maxPer100": 6.0, "notes": "Estándar industria: 2–4% sólidos lácteos" },
-        { "name": "Azucar", "aliases": ["Azúcar"], "per100Base": 7.0, "unit": "kg", "required": true, "minPer100": 5.0, "maxPer100": 9.0, "notes": "Estándar industria: 6–8%" },
-        { "name": "Estabilizador", "aliases": ["Estabilizante", "Gomas"], "per100Base": 0.35, "unit": "kg", "required": false, "minPer100": 0.2, "maxPer100": 0.6, "notes": "0.3–0.5% para viscosidad y evitar sinéresis" },
-        { "name": "CULTIVO Y450B", "aliases": ["CULTIVO Y456B DE 10UC", "Cultivo"], "per100Base": 0.5, "unit": "pz", "required": true, "minPer100": 0.2, "maxPer100": 1.0, "notes": "Cultivo termófilo para yogurt (1 pz / 200 L)" }
+        { "name": "Leche en Polvo", "aliases": ["Leche en polvo"], "per100Base": 3.0, "unit": "kg", "required": true, "minPer100": 1.5, "maxPer100": 8.0, "notes": "Sólidos lácteos agregados a 60 °C" },
+        { "name": "Mix yogurt", "aliases": ["Mix Yog", "YogurtMix", "Mix"], "per100Base": 7.0, "unit": "kg", "required": true, "minPer100": 2.0, "maxPer100": 14.0, "notes": "Mix oficial para yogurt (costo editable en catálogo)" },
+        { "name": "CULTIVO Y450B", "aliases": ["CULTIVO Y456B DE 10UC", "CULTIVO Y480F", "Cultivo"], "per100Base": 0.5, "unit": "pz", "required": true, "minPer100": 0.1, "maxPer100": 2.0, "notes": "Cultivo termófilo inoculado a 44 °C" },
+        { "name": "Natamicina", "aliases": ["Natamicina (g)"], "per100Base": 0.004, "unit": "kg", "required": false, "minPer100": 0.001, "maxPer100": 0.02, "notes": "Conservador natural inoculado en base" }
       ]
     }
   ]

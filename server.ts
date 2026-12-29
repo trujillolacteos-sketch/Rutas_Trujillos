@@ -85,6 +85,7 @@ import {
   createPipelineBase,
   createPipelineEspecializacion,
   updatePipelineDesuerado,
+  updatePipelineYogurtControl,
   createPipelineEmpaque,
   retryPipelineOdooSync,
   deletePipelineLot
@@ -3131,6 +3132,17 @@ async function startServer() {
       const role = await getUserRole(req.user!.uid);
       if (!canUsePipeline(role)) return res.status(403).json({ error: 'Forbidden' });
       const result = updatePipelineDesuerado(req.body);
+      res.json(result);
+    } catch (err: any) {
+      res.status(500).json({ success: false, message: err.message });
+    }
+  });
+
+  app.post('/api/production/pipeline/yogurt-control', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const role = await getUserRole(req.user!.uid);
+      if (!canUsePipeline(role)) return res.status(403).json({ error: 'Forbidden' });
+      const result = updatePipelineYogurtControl(req.body);
       res.json(result);
     } catch (err: any) {
       res.status(500).json({ success: false, message: err.message });

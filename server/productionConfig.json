@@ -862,6 +862,18 @@
       "provider": "General"
     },
     {
+      "name": "Mix yogurt",
+      "unitCost": 0,
+      "isIngredient": true,
+      "applicableCategories": [
+        "Yogurt",
+        "All / Yogurt / Yogurt Litro",
+        "All / Yogurt / Yogurt medio",
+        "All / Yogurt / Yogurt trescientos"
+      ],
+      "provider": "Por definir"
+    },
+    {
       "name": "Mozzarella insumo",
       "unitCost": 69,
       "isIngredient": true,

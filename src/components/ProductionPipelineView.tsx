@@ -49,7 +49,7 @@ const STANDARD_INSUMOS_LIST = [
   'Leche en polvo', 'Cuajo', 'Sal refinada', 'C. Calcio', 'Ácido Cítrico',
   'Sorbato', 'Benzoato', 'Citrato', 'Natamicina', 'Estabilizante',
   'Núcleo', 'Grasa Vegetal', 'Sabino', 'Inagel', 'Dióxido', 'Agua purificada',
-  'P. Titanium', 'Sabor', 'Fáxil', 'Azucar', 'Cultivo', 'Mermelada', 'Chipotle',
+  'Mix yogurt', 'P. Titanium', 'Sabor', 'Fáxil', 'Azucar', 'Cultivo', 'Mermelada', 'Chipotle',
   'Jalapeño', 'Habanero', 'Jamón', 'Cebolla', 'Colorante'
 ];
 
@@ -154,6 +154,28 @@ export default function ProductionPipelineView({
   const [baseCustomCremaPct, setBaseCustomCremaPct] = useState<number | undefined>(undefined);
   const [baseAlertReason, setBaseAlertReason] = useState('');
   const [descAlertReason, setDescAlertReason] = useState('');
+
+  // Control Yogurt 5 Momentos (LT-PRO-04): Momento 1 (Base) + Modal M2/M3 (Fermentado/Frío 4°C)
+  const [yogHoraRec, setYogHoraRec] = useState('');
+  const [yogAcidezD, setYogAcidezD] = useState('');
+  const [yogTempLlegada, setYogTempLlegada] = useState('');
+  const [yogHora60, setYogHora60] = useState('');
+  const [yogTempHomo, setYogTempHomo] = useState('70');
+  const [yogRpmHomo, setYogRpmHomo] = useState('');
+  const [yogHoraPastIni, setYogHoraPastIni] = useState('');
+  const [yogHoraPastFin, setYogHoraPastFin] = useState('');
+  const [yogTempPast, setYogTempPast] = useState('78');
+  const [yogHora44, setYogHora44] = useState('');
+  const [yogTempInoc, setYogTempInoc] = useState('44');
+
+  const [yogModalLot, setYogModalLot] = useState<any>(null);
+  const [yogModalReadings, setYogModalReadings] = useState<{ lapso: string; hora: string; tempC: string; ph: string; observacion: string }[]>([]);
+  const [yogModalCorteFechaHora, setYogModalCorteFechaHora] = useState('');
+  const [yogModalCortePh, setYogModalCortePh] = useState('');
+  const [yogModalFrioEntrada, setYogModalFrioEntrada] = useState('');
+  const [yogModalFrio4C, setYogModalFrio4C] = useState('');
+  const [yogModalFrioTemp, setYogModalFrioTemp] = useState('');
+  const [yogModalFinalKg, setYogModalFinalKg] = useState('');
 
   // ==========================
   // PHASE 3: ESPECIALIZACIÓN STATE
@@ -770,6 +792,24 @@ export default function ProductionPipelineView({
         ? `${baseNotas ? baseNotas + ' | ' : ''}[ALERTA JUSTIFICADA (${activeBaseRecipe?.nombre || baseFamilia}): ${baseAlertReason.trim()}]`
         : baseNotas;
 
+      const yogurtControlPayload =
+        baseFamilia === 'yogurt'
+          ? {
+              horaRecepcion: yogHoraRec || undefined,
+              acidezD: yogAcidezD ? Number(yogAcidezD) : undefined,
+              tempLlegadaC: yogTempLlegada ? Number(yogTempLlegada) : undefined,
+              hora60C: yogHora60 || undefined,
+              tempHomogeneizacionC: yogTempHomo ? Number(yogTempHomo) : undefined,
+              rpmHomogeneizacion: yogRpmHomo ? Number(yogRpmHomo) : undefined,
+              horaPasteurizacionInicio: yogHoraPastIni || undefined,
+              horaPasteurizacionFin: yogHoraPastFin || undefined,
+              tempPasteurizacionC: yogTempPast ? Number(yogTempPast) : undefined,
+              horaEnfriamiento44C: yogHora44 || undefined,
+              tempInoculacionC: yogTempInoc ? Number(yogTempInoc) : undefined,
+              lecturasFermentado: []
+            }
+          : undefined;
+
       const res = await apiFetch('/api/production/pipeline/base', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -788,7 +828,8 @@ export default function ProductionPipelineView({
           cantidadObtenida: Number(baseCantidadObtenida) || 0,
           sueroObtenido: Number(baseSuero) || 0,
           merma: Number(baseMerma) || 0,
-          acidezNota: baseAcidez,
+          acidezNota: baseAcidez || (baseFamilia === 'yogurt' && yogAcidezD ? `${yogAcidezD} °D` : ''),
+          yogurtControl: yogurtControlPayload,
           insumos: insumosClean,
           notas: notasFinal
         })
@@ -807,6 +848,14 @@ export default function ProductionPipelineView({
         setBaseAcidez('');
         setBaseNotas('');
         setBaseAlertReason('');
+        setYogHoraRec('');
+        setYogAcidezD('');
+        setYogTempLlegada('');
+        setYogHora60('');
+        setYogRpmHomo('');
+        setYogHoraPastIni('');
+        setYogHoraPastFin('');
+        setYogHora44('');
         await loadAllData();
       } else {
         setFeedback({ type: 'error', text: data.message || 'Error guardando lote base.' });
@@ -867,6 +916,74 @@ export default function ProductionPipelineView({
         await loadAllData();
       } else {
         setFeedback({ type: 'error', text: data.message || 'Error guardando especialización.' });
+      }
+    } catch (err: any) {
+      setFeedback({ type: 'error', text: err.message });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const openYogurtControlModal = (lot: any) => {
+    const yc = lot.yogurtControl || {};
+    const existing = Array.isArray(yc.lecturasFermentado) ? yc.lecturasFermentado : [];
+    setYogModalLot(lot);
+    setYogModalReadings(
+      existing.length > 0
+        ? existing.map((r: any) => ({
+            lapso: r.lapso || '',
+            hora: r.hora || '',
+            tempC: r.tempC !== undefined ? String(r.tempC) : '',
+            ph: r.ph !== undefined ? String(r.ph) : '',
+            observacion: r.observacion || ''
+          }))
+        : [{ lapso: '0 h', hora: '', tempC: '44', ph: '', observacion: '' }]
+    );
+    setYogModalCorteFechaHora(yc.fechaHoraCortePh || '');
+    setYogModalCortePh(yc.phCorteFinal !== undefined ? String(yc.phCorteFinal) : '');
+    setYogModalFrioEntrada(yc.fechaHoraEntradaFrio || '');
+    setYogModalFrio4C(yc.fechaHora4C || '');
+    setYogModalFrioTemp(yc.tempRefrigeracionC !== undefined ? String(yc.tempRefrigeracionC) : '');
+    setYogModalFinalKg(String(lot.cantidadInicial || ''));
+  };
+
+  const handleSaveYogurtControl = async () => {
+    if (!yogModalLot) return;
+    setSaving(true);
+    try {
+      const lecturasClean = yogModalReadings
+        .filter((r) => r.hora.trim() || r.ph.trim() || r.tempC.trim())
+        .map((r) => ({
+          lapso: r.lapso || '',
+          hora: r.hora.trim(),
+          tempC: r.tempC ? Number(r.tempC) : undefined,
+          ph: r.ph ? Number(r.ph) : undefined,
+          observacion: r.observacion.trim() || undefined
+        }));
+      const res = await apiFetch('/api/production/pipeline/yogurt-control', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          lotId: yogModalLot.id,
+          cantidadObtenida: Number(yogModalFinalKg) > 0 ? Number(yogModalFinalKg) : undefined,
+          yogurtControl: {
+            ...(yogModalLot.yogurtControl || {}),
+            lecturasFermentado: lecturasClean,
+            fechaHoraCortePh: yogModalCorteFechaHora.trim() || undefined,
+            phCorteFinal: yogModalCortePh ? Number(yogModalCortePh) : undefined,
+            fechaHoraEntradaFrio: yogModalFrioEntrada.trim() || undefined,
+            fechaHora4C: yogModalFrio4C.trim() || undefined,
+            tempRefrigeracionC: yogModalFrioTemp ? Number(yogModalFrioTemp) : undefined
+          }
+        })
+      });
+      const data = await res.json();
+      if (data.success) {
+        setFeedback({ type: 'success', text: data.message });
+        setYogModalLot(null);
+        await loadAllData();
+      } else {
+        setFeedback({ type: 'error', text: data.message || 'Error actualizando control de Yogurt.' });
       }
     } catch (err: any) {
       setFeedback({ type: 'error', text: err.message });
@@ -2161,7 +2278,7 @@ export default function ProductionPipelineView({
                   )}
                   <div>
                     <label className="block text-xs font-bold text-emerald-900 mb-1">
-                      Base Obtenida ({baseFamilia === 'yogurt' ? 'Litros' : 'Kg'}) *
+                      {baseFamilia === 'yogurt' ? 'Base Yogurt Natural (Kg) *' : 'Base Obtenida (Kg) *'}
                     </label>
                     <input
                       type="number"
@@ -2308,15 +2425,136 @@ export default function ProductionPipelineView({
                 </div>
 
                 {baseFamilia === 'yogurt' && (
-                  <div>
-                    <label className="block text-xs font-bold text-slate-600 mb-1">Punto de Acidez / Temperatura de Reposo</label>
-                    <input
-                      type="text"
-                      value={baseAcidez}
-                      onChange={(e) => setBaseAcidez(e.target.value)}
-                      placeholder="Ej. pH 4.5 / 42°C · Reposo nocturno"
-                      className="w-full px-3 py-2 border border-slate-200 rounded-xl text-sm"
-                    />
+                  <div className="p-3.5 rounded-2xl bg-purple-50/70 border border-purple-200 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-1">
+                      <span className="text-xs font-black text-purple-950">
+                        Momento 1 · Control Térmico y Proceso Yogurt (LT-PRO-04)
+                      </span>
+                      <span className="text-[10px] font-bold text-purple-700">
+                        Solo Leche en polvo, Mix yogurt, Cultivo y Natamicina
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Hora recepción</label>
+                        <input
+                          type="time"
+                          value={yogHoraRec}
+                          onChange={(e) => setYogHoraRec(e.target.value)}
+                          className="w-full px-2 py-1.5 border border-purple-200 rounded-lg text-xs bg-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Acidez (°D)</label>
+                        <input
+                          type="number"
+                          step="0.1"
+                          value={yogAcidezD}
+                          onChange={(e) => setYogAcidezD(e.target.value)}
+                          placeholder="Ej. 16"
+                          className="w-full px-2 py-1.5 border border-purple-200 rounded-lg text-xs bg-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Temp. llegada (°C)</label>
+                        <input
+                          type="number"
+                          step="0.1"
+                          value={yogTempLlegada}
+                          onChange={(e) => setYogTempLlegada(e.target.value)}
+                          placeholder="Ej. 6"
+                          className="w-full px-2 py-1.5 border border-purple-200 rounded-lg text-xs bg-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold text-purple-900 mb-0.5">Hora llegada 60 °C (Mezcla)</label>
+                        <input
+                          type="time"
+                          value={yogHora60}
+                          onChange={(e) => setYogHora60(e.target.value)}
+                          className="w-full px-2 py-1.5 border border-purple-300 rounded-lg text-xs bg-white font-semibold"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      <div>
+                        <label className="block text-[10px] font-bold text-purple-900 mb-0.5">Homog. Temp (°C · obj 70)</label>
+                        <input
+                          type="number"
+                          step="0.1"
+                          value={yogTempHomo}
+                          onChange={(e) => setYogTempHomo(e.target.value)}
+                          className="w-full px-2 py-1.5 border border-purple-200 rounded-lg text-xs bg-white font-bold"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold text-purple-900 mb-0.5">Homog. RPM</label>
+                        <input
+                          type="number"
+                          value={yogRpmHomo}
+                          onChange={(e) => setYogRpmHomo(e.target.value)}
+                          placeholder="Revoluciones"
+                          className="w-full px-2 py-1.5 border border-purple-200 rounded-lg text-xs bg-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold text-rose-800 mb-0.5">Past. 78 °C (5m) Inicio</label>
+                        <input
+                          type="time"
+                          value={yogHoraPastIni}
+                          onChange={(e) => setYogHoraPastIni(e.target.value)}
+                          className="w-full px-2 py-1.5 border border-rose-200 rounded-lg text-xs bg-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold text-rose-800 mb-0.5">Past. 78 °C Fin / Temp</label>
+                        <div className="flex gap-1">
+                          <input
+                            type="time"
+                            value={yogHoraPastFin}
+                            onChange={(e) => setYogHoraPastFin(e.target.value)}
+                            className="w-3/5 px-1.5 py-1.5 border border-rose-200 rounded-lg text-[11px] bg-white"
+                          />
+                          <input
+                            type="number"
+                            step="0.1"
+                            value={yogTempPast}
+                            onChange={(e) => setYogTempPast(e.target.value)}
+                            title="Temp pasteurización °C"
+                            className="w-2/5 px-1.5 py-1.5 border border-rose-200 rounded-lg text-xs bg-white font-bold text-center"
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                      <div>
+                        <label className="block text-[10px] font-bold text-sky-900 mb-0.5">Hora Enfriamiento 44 °C</label>
+                        <input
+                          type="time"
+                          value={yogHora44}
+                          onChange={(e) => setYogHora44(e.target.value)}
+                          className="w-full px-2 py-1.5 border border-sky-200 rounded-lg text-xs bg-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold text-sky-900 mb-0.5">Temp. Inoculación (°C)</label>
+                        <input
+                          type="number"
+                          step="0.1"
+                          value={yogTempInoc}
+                          onChange={(e) => setYogTempInoc(e.target.value)}
+                          className="w-full px-2 py-1.5 border border-sky-200 rounded-lg text-xs bg-white font-bold"
+                        />
+                      </div>
+                      <div className="col-span-2 sm:col-span-1 flex items-end">
+                        <div className="text-[10px] text-purple-800 bg-white/80 border border-purple-200 rounded-lg px-2 py-1.5 leading-tight w-full">
+                          Al guardar, registra <b>M2 Fermentado (c/2h)</b> y <b>M3 Frío ≤4°C</b> en la tarjeta del lote →
+                        </div>
+                      </div>
+                    </div>
                   </div>
                 )}
 
@@ -2471,12 +2709,42 @@ export default function ProductionPipelineView({
                           <span>Disp: <b className="text-emerald-700">{lot.saldoDisponible} {lot.unidad}</b> / {lot.cantidadInicial}</span>
                           <span className="font-bold text-slate-700">${Number(lot.costoUnitario || 0).toFixed(2)}/{lot.unidad}</span>
                         </div>
+                        {lot.familia === 'yogurt' && (
+                          <div className="space-y-1.5">
+                            <div className="flex flex-wrap gap-1 text-[10px] font-bold">
+                              <span className="px-2 py-0.5 rounded-full bg-purple-100 text-purple-900">
+                                M2 Fermentado: {(lot.yogurtControl?.lecturasFermentado || []).length} lect.
+                                {lot.yogurtControl?.phCorteFinal ? ` · pH ${lot.yogurtControl.phCorteFinal}` : ''}
+                              </span>
+                              <span
+                                className={`px-2 py-0.5 rounded-full ${
+                                  lot.yogurtControl?.tempRefrigeracionC !== undefined && lot.yogurtControl.tempRefrigeracionC <= 4.5
+                                    ? 'bg-sky-100 text-sky-900'
+                                    : 'bg-slate-100 text-slate-600'
+                                }`}
+                              >
+                                M3 Frío:{' '}
+                                {lot.yogurtControl?.tempRefrigeracionC !== undefined
+                                  ? `${lot.yogurtControl.tempRefrigeracionC} °C`
+                                  : 'Pendiente ≤4 °C'}
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => openYogurtControlModal(lot)}
+                              className="w-full py-1.5 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-[11px] font-bold"
+                            >
+                              M2 Fermentado (c/2h) · M3 Frío 4 °C
+                            </button>
+                          </div>
+                        )}
                         <button
                           type="button"
                           onClick={() => jumpFromBaseToEsp(lot)}
                           className="w-full py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5"
                         >
-                          Separar a Especialización / Sabor <ArrowRight className="w-3.5 h-3.5" />
+                          {lot.familia === 'yogurt' ? 'M4 Especializar por Sabor' : 'Separar a Especialización / Sabor'}{' '}
+                          <ArrowRight className="w-3.5 h-3.5" />
                         </button>
                       </div>
                     ))}
@@ -2552,10 +2820,36 @@ export default function ProductionPipelineView({
                   </div>
                 </div>
 
+                {selectedEspParent?.familia === 'yogurt' && (
+                  <div className="px-3.5 py-2.5 rounded-2xl bg-purple-50 border border-purple-200 text-xs text-purple-950 flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <span className="font-black">Momento 4 · Especializar Yogurt:</span> Recibidos de M1–M3:{' '}
+                      <b>{selectedEspParent.cantidadInicial} kg</b> · Saldo disponible:{' '}
+                      <b className="text-emerald-700">{selectedEspParent.saldoDisponible} kg</b>
+                    </div>
+                    {(() => {
+                      const baseKg = Number(espCantAsignada) || 0;
+                      const mermKg = espInsumos.reduce((s, r) => s + (Number(r.cantidad) || 0), 0);
+                      const obtKg = Number(espKgInicial) || 0;
+                      if (baseKg <= 0 || obtKg <= 0) return null;
+                      const teorico = baseKg + mermKg;
+                      const merma1 = Math.max(0, Number((teorico - obtKg).toFixed(3)));
+                      const mermaPct = teorico > 0 ? (merma1 / teorico) * 100 : 0;
+                      return (
+                        <span className="px-2.5 py-1 rounded-lg bg-amber-100 border border-amber-300 text-amber-950 font-black text-[11px]">
+                          1ª Merma Fase: {merma1.toFixed(2)} kg ({mermaPct.toFixed(1)}%)
+                        </span>
+                      );
+                    })()}
+                  </div>
+                )}
+
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-indigo-50/50 p-3.5 rounded-2xl border border-indigo-100">
                   <div>
                     <label className="block text-xs font-bold text-indigo-900 mb-1">
-                      Cantidad asignada ({selectedEspParent?.unidad || 'kg'}) *
+                      {selectedEspParent?.familia === 'yogurt'
+                        ? 'Yogurt Base separado (kg) *'
+                        : `Cantidad asignada (${selectedEspParent?.unidad || 'kg'}) *`}
                     </label>
                     <input
                       type="number"
@@ -2572,18 +2866,20 @@ export default function ProductionPipelineView({
                       type="text"
                       value={espSabor}
                       onChange={(e) => setEspSabor(e.target.value)}
-                      placeholder="Ej. Jalapeño y Habanero / Natural"
+                      placeholder={selectedEspParent?.familia === 'yogurt' ? 'Ej. Fresa / Durazno / Natural' : 'Ej. Jalapeño y Habanero / Natural'}
                       className="w-full px-3 py-2 border border-slate-200 rounded-xl text-sm bg-white"
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">Peso resultante (opcional)</label>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      {selectedEspParent?.familia === 'yogurt' ? 'Obtenido por sabor (kg) · mide 1ª merma' : 'Peso resultante (opcional)'}
+                    </label>
                     <input
                       type="number"
                       step="0.01"
                       value={espKgInicial}
                       onChange={(e) => setEspKgInicial(e.target.value)}
-                      placeholder="Igual a asignado"
+                      placeholder={selectedEspParent?.familia === 'yogurt' ? 'Peso real tras mezclar' : 'Igual a asignado'}
                       className="w-full px-3 py-2 border border-slate-200 rounded-xl text-sm bg-white"
                     />
                   </div>
@@ -3540,6 +3836,200 @@ export default function ProductionPipelineView({
         </div>
         );
       })()}
+
+      {/* Modal: Control Yogurt — Momento 2 (Fermentado c/2h hasta 24h) y Momento 3 (Refrigerar ≤ 4 °C) */}
+      {yogModalLot && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-2xl w-full max-h-[90vh] overflow-y-auto p-6 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between">
+              <div>
+                <h4 className="font-black text-slate-900">Yogurt · Momento 2 (Fermentado) y Momento 3 (Frío ≤ 4 °C)</h4>
+                <p className="text-xs text-slate-500">
+                  Lote <b className="font-mono text-purple-900">{yogModalLot.lote}</b> · Registra pH y temperatura cada 2 horas (hasta 24 h) y el enfriamiento a 4 °C.
+                </p>
+              </div>
+              <button onClick={() => setYogModalLot(null)} className="p-1 text-slate-400 hover:text-slate-700">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Momento 2: Lecturas cada 2 horas */}
+            <div className="p-3.5 rounded-2xl bg-purple-50/70 border border-purple-200 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-black text-purple-950">Momento 2 · Lecturas de Fermentado (cada 2 h)</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextHrs = yogModalReadings.length * 2;
+                    setYogModalReadings([
+                      ...yogModalReadings,
+                      { lapso: `${nextHrs} h`, hora: '', tempC: '', ph: '', observacion: '' }
+                    ]);
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-purple-600 hover:bg-purple-700 text-white text-[11px] font-bold flex items-center gap-1"
+                >
+                  <Plus className="w-3 h-3" /> + Lectura (+2 h)
+                </button>
+              </div>
+              <div className="space-y-1.5 max-h-52 overflow-y-auto pr-1">
+                {yogModalReadings.map((r, idx) => (
+                  <div key={idx} className="grid grid-cols-12 gap-1.5 items-center">
+                    <input
+                      type="text"
+                      value={r.lapso}
+                      onChange={(e) => {
+                        const next = [...yogModalReadings];
+                        next[idx].lapso = e.target.value;
+                        setYogModalReadings(next);
+                      }}
+                      placeholder="2 h"
+                      className="col-span-2 px-2 py-1 border border-purple-200 rounded-lg text-xs font-bold bg-white text-center"
+                    />
+                    <input
+                      type="time"
+                      value={r.hora}
+                      onChange={(e) => {
+                        const next = [...yogModalReadings];
+                        next[idx].hora = e.target.value;
+                        setYogModalReadings(next);
+                      }}
+                      className="col-span-2 px-1.5 py-1 border border-purple-200 rounded-lg text-xs bg-white"
+                    />
+                    <input
+                      type="number"
+                      step="0.1"
+                      value={r.tempC}
+                      onChange={(e) => {
+                        const next = [...yogModalReadings];
+                        next[idx].tempC = e.target.value;
+                        setYogModalReadings(next);
+                      }}
+                      placeholder="°C"
+                      className="col-span-2 px-2 py-1 border border-purple-200 rounded-lg text-xs bg-white"
+                    />
+                    <input
+                      type="number"
+                      step="0.01"
+                      value={r.ph}
+                      onChange={(e) => {
+                        const next = [...yogModalReadings];
+                        next[idx].ph = e.target.value;
+                        setYogModalReadings(next);
+                      }}
+                      placeholder="pH"
+                      className="col-span-2 px-2 py-1 border border-purple-300 rounded-lg text-xs font-bold bg-white"
+                    />
+                    <input
+                      type="text"
+                      value={r.observacion}
+                      onChange={(e) => {
+                        const next = [...yogModalReadings];
+                        next[idx].observacion = e.target.value;
+                        setYogModalReadings(next);
+                      }}
+                      placeholder="Obs."
+                      className="col-span-3 px-2 py-1 border border-purple-200 rounded-lg text-xs bg-white"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setYogModalReadings(yogModalReadings.filter((_, i) => i !== idx))}
+                      className="col-span-1 p-1 text-rose-500 hover:bg-rose-50 rounded-lg flex justify-center"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+              <div className="grid grid-cols-2 gap-2 pt-1">
+                <div>
+                  <label className="block text-[10px] font-bold text-purple-900 mb-0.5">Día y Hora corte pH objetivo</label>
+                  <input
+                    type="datetime-local"
+                    value={yogModalCorteFechaHora}
+                    onChange={(e) => setYogModalCorteFechaHora(e.target.value)}
+                    className="w-full px-2 py-1.5 border border-purple-200 rounded-lg text-xs bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-purple-900 mb-0.5">pH final de corte</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={yogModalCortePh}
+                    onChange={(e) => setYogModalCortePh(e.target.value)}
+                    placeholder="Ej. 4.50"
+                    className="w-full px-2 py-1.5 border border-purple-300 rounded-lg text-xs font-bold bg-white"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Momento 3: Refrigerar a ≤ 4 °C */}
+            <div className="p-3.5 rounded-2xl bg-sky-50/70 border border-sky-200 space-y-2.5">
+              <div className="text-xs font-black text-sky-950">Momento 3 · Refrigeración (Bajar a ≤ 4 °C)</div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[10px] font-bold text-sky-900 mb-0.5">Día y Hora entrada a frío</label>
+                  <input
+                    type="datetime-local"
+                    value={yogModalFrioEntrada}
+                    onChange={(e) => setYogModalFrioEntrada(e.target.value)}
+                    className="w-full px-2 py-1.5 border border-sky-200 rounded-lg text-xs bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-sky-900 mb-0.5">Día y Hora al llegar a ≤ 4 °C</label>
+                  <input
+                    type="datetime-local"
+                    value={yogModalFrio4C}
+                    onChange={(e) => setYogModalFrio4C(e.target.value)}
+                    className="w-full px-2 py-1.5 border border-sky-300 rounded-lg text-xs font-bold bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-sky-900 mb-0.5">Temperatura real alcanzada (°C)</label>
+                  <input
+                    type="number"
+                    step="0.1"
+                    value={yogModalFrioTemp}
+                    onChange={(e) => setYogModalFrioTemp(e.target.value)}
+                    placeholder="Ej. 3.8"
+                    className="w-full px-2 py-1.5 border border-sky-300 rounded-lg text-xs font-bold bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-emerald-900 mb-0.5">Kg Yogurt Natural recibidos para M4</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={yogModalFinalKg}
+                    onChange={(e) => setYogModalFinalKg(e.target.value)}
+                    className="w-full px-2 py-1.5 border border-emerald-300 rounded-lg text-xs font-black bg-white"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="flex gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setYogModalLot(null)}
+                className="flex-1 py-2.5 bg-slate-100 text-slate-700 rounded-xl text-xs font-bold"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={handleSaveYogurtControl}
+                disabled={saving}
+                className="flex-1 py-2.5 bg-purple-600 hover:bg-purple-700 disabled:opacity-50 text-white rounded-xl text-xs font-black"
+              >
+                {saving ? 'Guardando...' : 'Guardar Control M2 y M3'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

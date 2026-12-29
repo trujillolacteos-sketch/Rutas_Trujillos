@@ -325,15 +325,12 @@ export const PIPELINE_FAMILIES: FamilyDefinition[] = [
     nombre: 'Yogurt',
     formatoCodigo: 'LT-PRO-04',
     fases: 3,
-    descripcion: 'Base fermentada → 19 sabores con mermeladas con lote de origen → empaque 1 L, ½ L, ¼ L, 4 L (LT-PRO-04).',
-    unidadBase: 'lt',
+    descripcion: '5 momentos (LT-PRO-04): Producción (60/70/78/44 °C · Mix yogurt, Cultivo, Natamicina) → Fermentado (24 h c/2 h) → Refrigerar (4 °C) → Especializar (1ª merma) → Empacar (300 g, 500 g, 1 kg).',
+    unidadBase: 'kg',
     insumosSugeridos: [
       { nombre: 'Leche en Polvo', origenDefault: 'SEJUMA / TAASA' },
-      { nombre: 'Azucar', origenDefault: 'Proveedor azúcar' },
-      { nombre: 'Mix Yog', origenDefault: 'TASSA / RAFF' },
-      { nombre: 'TSC-Emulsivo TASA', origenDefault: 'TASSA' },
+      { nombre: 'Mix yogurt', origenDefault: 'Proveedor Mix' },
       { nombre: 'CULTIVO Y450B', origenDefault: 'RAFF' },
-      { nombre: 'Sorbato', origenDefault: 'TASSA' },
       { nombre: 'Natamicina', origenDefault: 'TASSA' }
     ],
     subtipos: [
@@ -392,6 +389,37 @@ export interface MilkPlatformTests {
   dictamen?: 'Aceptado' | 'Rechazado' | string;
 }
 
+export interface YogurtFermentationReading {
+  lapso: string; // '0 h', '2 h', ... '24 h'
+  hora: string;
+  tempC?: number;
+  ph?: number;
+  observacion?: string;
+}
+
+export interface YogurtProcessControl {
+  // Momento 1: Producción
+  horaRecepcion?: string;
+  acidezD?: number;
+  tempLlegadaC?: number;
+  hora60C?: string;
+  tempHomogeneizacionC?: number; // objetivo 70 °C
+  rpmHomogeneizacion?: number;
+  horaPasteurizacionInicio?: string; // 78 °C x 5 min
+  horaPasteurizacionFin?: string;
+  tempPasteurizacionC?: number;
+  horaEnfriamiento44C?: string;
+  tempInoculacionC?: number; // objetivo 44 °C
+  // Momento 2: Fermentado (hasta 24 h, c/2 h)
+  lecturasFermentado?: YogurtFermentationReading[];
+  fechaHoraCortePh?: string;
+  phCorteFinal?: number;
+  // Momento 3: Refrigerar (≤ 4 °C)
+  fechaHoraEntradaFrio?: string;
+  fechaHora4C?: string;
+  tempRefrigeracionC?: number;
+}
+
 export interface PipelineLot {
   id: string;
   lote: string;
@@ -440,13 +468,15 @@ export interface PipelineLot {
   termoLotId?: string;
   termoLote?: string;
 
-  // Rendimientos, reposo y desuerado (1–3 días)
+  // Rendimientos, reposo y desuerado (1–3 días) + Control Yogurt 5 Momentos
   sueroObtenido?: number;
   merma?: number;
+  mermaEspecializacionKg?: number;
   kgAntesDesuerado?: number;
   kgPostDesuerado?: number;
   fechaDesuerado?: string;
   acidezNota?: string;
+  yogurtControl?: YogurtProcessControl;
 
   // Costos (preservando exactamente las fórmulas actuales)
   costoTotal: number;
@@ -899,6 +929,7 @@ export async function createPipelineBase(data: {
   sueroObtenido?: number;
   merma?: number;
   acidezNota?: string;
+  yogurtControl?: YogurtProcessControl;
   insumos: { nombre: string; cantidad: number; loteOrigen?: string; origen?: string }[];
   notas?: string;
 }): Promise<{ success: boolean; message: string; lot?: PipelineLot }> {
@@ -1139,6 +1170,7 @@ export async function createPipelineBase(data: {
     sueroObtenido: Number(data.sueroObtenido) || 0,
     merma: Number(data.merma) || 0,
     acidezNota: data.acidezNota || '',
+    yogurtControl: data.yogurtControl,
     costoTotal,
     costoUnitario,
     ajusteCrema,
@@ -1273,7 +1305,13 @@ export async function createPipelineEspecializacion(data: {
   }
 
   const costoTotal = costoBaseHeredado + costoAdicionales;
+  const totalInsumosAdicKg = registrosInsumos.reduce((s, r) => s + (Number(r.cantidad) || 0), 0);
+  const cantidadTeorica = cantidadAsignada + totalInsumosAdicKg;
   const cantidadFinal = Number(data.kgObtenidosInicial) > 0 ? Number(data.kgObtenidosInicial) : cantidadAsignada;
+  const mermaEspecializacionKg =
+    Number(data.kgObtenidosInicial) > 0
+      ? Math.max(0, Number((cantidadTeorica - cantidadFinal).toFixed(3)))
+      : 0;
   const costoUnitario = cantidadFinal > 0 ? costoTotal / cantidadFinal : 0;
 
   // Descontar saldo del lote Base padre
@@ -1311,6 +1349,8 @@ export async function createPipelineEspecializacion(data: {
     cantidadInicial: cantidadFinal,
     saldoDisponible: cantidadFinal,
     kgAntesDesuerado: cantidadFinal,
+    merma: mermaEspecializacionKg,
+    mermaEspecializacionKg: mermaEspecializacionKg > 0 ? mermaEspecializacionKg : undefined,
     costoTotal,
     costoUnitario,
     ajusteCrema: 0,
@@ -1368,6 +1408,48 @@ export async function createPipelineEspecializacion(data: {
     success: true,
     message: `✅ Sub-lote ${lote} (${subtipoDef.nombre}${newLot.saborVariante ? ' · ' + newLot.saborVariante : ''}) creado con ${cantidadFinal} ${newLot.unidad}. Listo para reposo/desuerado o Empaque.`,
     lot: newLot
+  };
+}
+
+// =========================================================================
+// ACTUALIZAR CONTROL DE FERMENTADO (M2) Y REFRIGERACIÓN 4 °C (M3) EN YOGURT
+// Permite registrar lecturas de pH/Temp cada 2 h hasta 24 h y el enfriamiento a 4 °C
+// sobre un lote Base de Yogurt abierto (LT-PRO-04).
+// =========================================================================
+export function updatePipelineYogurtControl(data: {
+  lotId: string;
+  yogurtControl: YogurtProcessControl;
+  cantidadObtenida?: number;
+  notas?: string;
+}): { success: boolean; message: string; lot?: PipelineLot } {
+  const lots = loadPipelineLots();
+  const lot = lots.find((l) => l.id === data.lotId || l.lote === data.lotId);
+  if (!lot) return { success: false, message: 'Lote de Yogurt no encontrado.' };
+
+  lot.yogurtControl = {
+    ...(lot.yogurtControl || {}),
+    ...(data.yogurtControl || {})
+  };
+
+  if (data.cantidadObtenida !== undefined && Number(data.cantidadObtenida) > 0) {
+    const newKg = Number(data.cantidadObtenida);
+    const yaUsado = Math.max(0, (Number(lot.cantidadInicial) || 0) - (Number(lot.saldoDisponible) || 0));
+    lot.cantidadInicial = newKg;
+    lot.saldoDisponible = Math.max(0, Number((newKg - yaUsado).toFixed(3)));
+    if (lot.costoTotal > 0 && newKg > 0) {
+      lot.costoUnitario = Number((lot.costoTotal / newKg).toFixed(4));
+    }
+  }
+
+  if (data.notas !== undefined && data.notas.trim()) {
+    lot.notas = data.notas.trim();
+  }
+
+  savePipelineLots(lots);
+  return {
+    success: true,
+    message: `✅ Control de Yogurt actualizado en lote ${lot.lote}${lot.yogurtControl.tempRefrigeracionC !== undefined ? ` (Frío: ${lot.yogurtControl.tempRefrigeracionC} °C)` : ''}.`,
+    lot
   };
 }
 
