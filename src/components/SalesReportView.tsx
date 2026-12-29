@@ -18,7 +18,10 @@ import {
   Layers,
   ArrowUpRight,
   ArrowDownRight,
-  Minus
+  Minus,
+  Tag,
+  X,
+  ArrowLeft
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -40,11 +43,24 @@ interface TopItem {
   amount: number;
   avgPrice: number;
   orderCount?: number;
+  category?: string;
+  sharePct?: number;
+}
+
+interface CategorySummaryItem {
+  name: string;
+  pieces: number;
+  amount: number;
+  avgPrice: number;
+  skuCount: number;
+  sharePct: number;
 }
 
 interface SalesReportData {
   periodType: 'weekly' | 'monthly' | 'yearly';
   periodLabel: string;
+  selectedCategory: string;
+  availableCategories: string[];
   currentRange: { start: string; end: string };
   previousRange: { start: string; end: string };
   lastYearRange: { start: string; end: string };
@@ -106,6 +122,10 @@ interface SalesReportData {
     anterior: number;
     anoPasado: number;
   }[];
+  categorySummary: {
+    byAmount: CategorySummaryItem[];
+    byPieces: CategorySummaryItem[];
+  };
   topProducts: {
     byAmount: TopItem[];
     byPieces: TopItem[];
@@ -136,6 +156,8 @@ export default function SalesReportView({ state, role, user }: { state: AppState
   const [selectedRoute, setSelectedRoute] = useState<string>(
     isOperator && operatorRoute ? String(operatorRoute.id) : 'all'
   );
+  const [selectedCategory, setSelectedCategory] = useState<string>('all');
+  const isCategoryFiltered = selectedCategory !== 'all';
 
   useEffect(() => {
     if (isOperator && operatorRoute) {
@@ -168,6 +190,9 @@ export default function SalesReportView({ state, role, user }: { state: AppState
       if (effectiveRouteId !== 'all') {
         params.append('routeId', effectiveRouteId);
       }
+      if (selectedCategory !== 'all') {
+        params.append('category', selectedCategory);
+      }
 
       const res = await apiFetch(`/api/reports/sales?${params.toString()}`, { headers });
       if (res.ok) {
@@ -186,7 +211,7 @@ export default function SalesReportView({ state, role, user }: { state: AppState
 
   useEffect(() => {
     fetchReport();
-  }, [periodType, targetDate, selectedRoute, isOperator, operatorRoute]);
+  }, [periodType, targetDate, selectedRoute, selectedCategory, isOperator, operatorRoute]);
 
   // Date navigation handlers
   const handlePrevPeriod = () => {
@@ -243,22 +268,46 @@ export default function SalesReportView({ state, role, user }: { state: AppState
     );
   };
 
-  // Active top items
+  // Active category summary items (used when NO category filter is selected)
+  const activeCategoryItems = useMemo(() => {
+    if (!report || !report.categorySummary) return [];
+    return topMetric === 'amount'
+      ? report.categorySummary.byAmount
+      : report.categorySummary.byPieces;
+  }, [report, topMetric]);
+
+  // Active top items (SKUs only when a category filter is active; clients always)
   const activeTopItems = useMemo(() => {
     if (!report) return [];
     if (topCategory === 'products') {
+      if (!isCategoryFiltered) return [];
       return topMetric === 'amount' ? report.topProducts.byAmount : report.topProducts.byPieces;
     } else {
       return topMetric === 'amount' ? report.topClients.byAmount : report.topClients.byPieces;
     }
-  }, [report, topCategory, topMetric]);
+  }, [report, topCategory, topMetric, isCategoryFiltered]);
 
   const maxTopValue = useMemo(() => {
+    if (topCategory === 'products' && !isCategoryFiltered) {
+      if (activeCategoryItems.length === 0) return 1;
+      return topMetric === 'amount'
+        ? Math.max(...activeCategoryItems.map(i => i.amount), 1)
+        : Math.max(...activeCategoryItems.map(i => i.pieces), 1);
+    }
     if (!activeTopItems || activeTopItems.length === 0) return 1;
     return topMetric === 'amount'
-      ? Math.max(...activeTopItems.map(i => i.amount))
-      : Math.max(...activeTopItems.map(i => i.pieces));
-  }, [activeTopItems, topMetric]);
+      ? Math.max(...activeTopItems.map(i => i.amount), 1)
+      : Math.max(...activeTopItems.map(i => i.pieces), 1);
+  }, [activeCategoryItems, activeTopItems, topCategory, topMetric, isCategoryFiltered]);
+
+  // Available categories for the dropdown
+  const availableCategories = useMemo(() => {
+    const list = report?.availableCategories || [];
+    if (isCategoryFiltered && !list.includes(selectedCategory)) {
+      return [...list, selectedCategory];
+    }
+    return list;
+  }, [report?.availableCategories, isCategoryFiltered, selectedCategory]);
 
   return (
     <div className="space-y-6">
@@ -374,6 +423,39 @@ export default function SalesReportView({ state, role, user }: { state: AppState
             )}
           </div>
 
+          {/* Category Filter */}
+          <div
+            className={`flex items-center gap-1.5 rounded-xl px-2.5 py-1 border transition-colors ${
+              isCategoryFiltered
+                ? 'bg-indigo-50 border-indigo-300 text-indigo-700'
+                : 'bg-slate-50 border-slate-200 text-slate-700'
+            }`}
+          >
+            <Tag className={`w-3.5 h-3.5 shrink-0 ${isCategoryFiltered ? 'text-indigo-600' : 'text-slate-400'}`} />
+            <select
+              value={selectedCategory}
+              onChange={e => setSelectedCategory(e.target.value)}
+              className="bg-transparent text-xs font-semibold outline-none cursor-pointer max-w-[170px]"
+              title="Filtrar reporte por categoría"
+            >
+              <option value="all">Todas las Categorías</option>
+              {availableCategories.map(cat => (
+                <option key={cat} value={cat}>
+                  {cat}
+                </option>
+              ))}
+            </select>
+            {isCategoryFiltered && (
+              <button
+                onClick={() => setSelectedCategory('all')}
+                title="Quitar filtro de categoría"
+                className="p-0.5 rounded-md hover:bg-indigo-100 text-indigo-600 transition-colors"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            )}
+          </div>
+
           {/* Refresh button */}
           <button
             onClick={fetchReport}
@@ -385,6 +467,32 @@ export default function SalesReportView({ state, role, user }: { state: AppState
           </button>
         </div>
       </div>
+
+      {/* Active Category Filter Banner */}
+      {isCategoryFiltered && (
+        <div className="bg-indigo-50/90 border border-indigo-200 px-4 py-3 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 text-indigo-900">
+            <div className="w-8 h-8 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0">
+              <Tag className="w-4 h-4" />
+            </div>
+            <div>
+              <p className="text-sm font-bold leading-tight">
+                {`Categoría activa: ${selectedCategory}`}
+              </p>
+              <p className="text-xs text-indigo-700/80">
+                Los indicadores, gráficas y clientes muestran únicamente esta categoría, con desglose por SKU habilitado abajo.
+              </p>
+            </div>
+          </div>
+          <button
+            onClick={() => setSelectedCategory('all')}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-xs font-bold shadow-sm transition-colors self-start sm:self-center shrink-0"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            Ver todas las categorías
+          </button>
+        </div>
+      )}
 
       {errorMsg && (
         <div className="bg-rose-50 border border-rose-200 text-rose-700 px-4 py-3 rounded-2xl text-sm font-medium">
@@ -813,21 +921,42 @@ export default function SalesReportView({ state, role, user }: { state: AppState
         </div>
       </div>
 
-      {/* Sección Top de Ventas en Piezas y Monto */}
+      {/* Sección Top de Ventas en Piezas y Monto (Categorías por defecto, SKUs solo con filtro de categoría) */}
       <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm">
         <div className="flex flex-col md:flex-row md:items-center justify-between pb-4 mb-6 border-b border-slate-100 gap-4">
           <div>
-            <h3 className="font-bold text-slate-900 text-lg flex items-center gap-2">
+            <h3 className="font-bold text-slate-900 text-lg flex items-center gap-2 flex-wrap">
               <Award className="w-5 h-5 text-amber-500" />
-              Rankings Top de Venta
+              {topCategory === 'clients'
+                ? isCategoryFiltered
+                  ? `Top Clientes — ${selectedCategory}`
+                  : 'Top Clientes del Periodo'
+                : isCategoryFiltered
+                ? `Desglose por SKU — ${selectedCategory}`
+                : 'Ventas por Categoría'}
+              {isCategoryFiltered && (
+                <button
+                  onClick={() => setSelectedCategory('all')}
+                  className="ml-1 inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-xs font-semibold transition-colors"
+                >
+                  <ArrowLeft className="w-3 h-3" />
+                  Volver a Categorías
+                </button>
+              )}
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              Productos y clientes líderes durante el periodo seleccionado
+              {topCategory === 'clients'
+                ? isCategoryFiltered
+                  ? `Clientes líderes en la categoría ${selectedCategory} durante el periodo seleccionado`
+                  : 'Clientes líderes durante el periodo seleccionado'
+                : isCategoryFiltered
+                ? `SKUs vendidos dentro de ${selectedCategory} durante el periodo seleccionado`
+                : 'Resumen por categoría. Selecciona una categoría aquí o en el filtro superior para ver sus números y el desglose por SKU.'}
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {/* Category Toggle: Productos vs Clientes */}
+            {/* Category Toggle: Categorías/SKUs vs Clientes */}
             <div className="bg-slate-100 p-1 rounded-xl flex items-center border border-slate-200">
               <button
                 onClick={() => setTopCategory('products')}
@@ -837,7 +966,7 @@ export default function SalesReportView({ state, role, user }: { state: AppState
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                Productos
+                {isCategoryFiltered ? 'Por SKU' : 'Por Categoría'}
               </button>
               <button
                 onClick={() => setTopCategory('clients')}
@@ -877,9 +1006,100 @@ export default function SalesReportView({ state, role, user }: { state: AppState
           </div>
         </div>
 
-        {/* Top List */}
+        {/* Top List: Categories when unfiltered & on 'products' tab; SKUs only when category filter is active; Clients when on 'clients' tab */}
         <div className="space-y-3">
-          {activeTopItems.length > 0 ? (
+          {topCategory === 'products' && !isCategoryFiltered ? (
+            activeCategoryItems.length > 0 ? (
+              activeCategoryItems.map((cat, idx) => {
+                const mainVal = topMetric === 'amount' ? cat.amount : cat.pieces;
+                const barPercent = Math.min(100, Math.round((mainVal / maxTopValue) * 100));
+
+                return (
+                  <button
+                    key={cat.name}
+                    type="button"
+                    onClick={() => setSelectedCategory(cat.name)}
+                    className="w-full text-left p-3.5 bg-slate-50 hover:bg-indigo-50/70 rounded-xl border border-slate-100 hover:border-indigo-200 transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-3 group cursor-pointer"
+                    title={`Ver números y SKUs de ${cat.name}`}
+                  >
+                    <div className="flex items-center gap-3 min-w-0 flex-1">
+                      {/* Position Badge */}
+                      <span
+                        className={`w-7 h-7 rounded-lg flex items-center justify-center font-bold text-xs shrink-0 ${
+                          idx === 0
+                            ? 'bg-amber-100 text-amber-800 border border-amber-300'
+                            : idx === 1
+                            ? 'bg-slate-200 text-slate-800 border border-slate-300'
+                            : idx === 2
+                            ? 'bg-amber-50 text-amber-700 border border-amber-200'
+                            : 'bg-white text-slate-500 border border-slate-200'
+                        }`}
+                      >
+                        {`#${idx + 1}`}
+                      </span>
+
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-2 mb-1 flex-wrap">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <h4 className="font-bold text-slate-900 group-hover:text-indigo-700 text-sm truncate transition-colors">
+                              {cat.name}
+                            </h4>
+                            <span className="px-2 py-0.5 rounded-md bg-white border border-slate-200 text-[10px] font-semibold text-slate-600 shrink-0">
+                              {`${cat.skuCount} ${cat.skuCount === 1 ? 'SKU' : 'SKUs'}`}
+                            </span>
+                            <span className="text-[11px] font-semibold text-indigo-600 shrink-0">
+                              {`${cat.sharePct}%`}
+                            </span>
+                          </div>
+                          {cat.avgPrice > 0 && (
+                            <span className="text-[11px] text-slate-400 hidden sm:inline">
+                              {`Precio prom: $${cat.avgPrice.toFixed(2)}`}
+                            </span>
+                          )}
+                        </div>
+
+                        {/* Progress Bar */}
+                        <div className="w-full bg-slate-200/70 h-2 rounded-full overflow-hidden">
+                          <div
+                            className={`h-full rounded-full ${
+                              topMetric === 'amount' ? 'bg-emerald-500' : 'bg-purple-600'
+                            }`}
+                            style={{ width: `${barPercent}%` }}
+                          ></div>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Right numbers + drilldown hint */}
+                    <div className="flex items-center gap-5 self-end sm:self-center shrink-0 pl-10 sm:pl-0">
+                      <div className="text-right">
+                        <span className="text-xs text-slate-400 block font-medium">Piezas</span>
+                        <span className="text-sm font-bold text-slate-800">
+                          {`${cat.pieces.toLocaleString()} pzas`}
+                        </span>
+                      </div>
+
+                      <div className="text-right min-w-[95px]">
+                        <span className="text-xs text-slate-400 block font-medium">Venta Total</span>
+                        <span className="text-sm font-bold text-emerald-700">
+                          {`$${cat.amount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+                        </span>
+                      </div>
+
+                      <span className="hidden md:inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-600 bg-white group-hover:bg-indigo-600 group-hover:text-white border border-indigo-200 px-2.5 py-1 rounded-lg transition-colors">
+                        Ver SKUs
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      </span>
+                    </div>
+                  </button>
+                );
+              })
+            ) : (
+              <div className="py-12 text-center text-slate-400 text-sm">
+                No hay categorías con ventas disponibles en este periodo.
+              </div>
+            )
+          ) : activeTopItems.length > 0 ? (
             activeTopItems.map((item, idx) => {
               const mainVal = topMetric === 'amount' ? item.amount : item.pieces;
               const barPercent = Math.min(100, Math.round((mainVal / maxTopValue) * 100));
@@ -907,7 +1127,14 @@ export default function SalesReportView({ state, role, user }: { state: AppState
 
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center justify-between gap-2 mb-1">
-                        <h4 className="font-semibold text-slate-900 text-sm truncate">{item.name}</h4>
+                        <div className="flex items-center gap-2 min-w-0">
+                          <h4 className="font-semibold text-slate-900 text-sm truncate">{item.name}</h4>
+                          {typeof item.sharePct === 'number' && topCategory === 'products' && (
+                            <span className="text-[11px] font-semibold text-indigo-600 shrink-0">
+                              {`${item.sharePct}%`}
+                            </span>
+                          )}
+                        </div>
                         {item.avgPrice > 0 && (
                           <span className="text-[11px] text-slate-400 hidden sm:inline">
                             {`Precio prom: $${item.avgPrice.toFixed(2)}`}

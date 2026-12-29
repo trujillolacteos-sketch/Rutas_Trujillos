@@ -2816,8 +2816,10 @@ async function startServer() {
       const type = (req.query.type as 'weekly' | 'monthly' | 'yearly') || 'weekly';
       const date = (req.query.date as string) || undefined;
       const routeId = req.query.routeId ? parseInt(req.query.routeId as string) : undefined;
+      const rawCategory = req.query.category ? String(req.query.category).trim() : undefined;
+      const category = rawCategory && rawCategory.toLowerCase() !== 'all' ? rawCategory : undefined;
 
-      const report = await getSalesReport(type, date, routeId);
+      const report = await getSalesReport(type, date, routeId, category);
       res.json(report);
     } catch (e: any) {
       console.error("Error generating sales report:", e);
