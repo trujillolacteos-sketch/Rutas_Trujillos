@@ -2818,8 +2818,10 @@ async function startServer() {
       const routeId = req.query.routeId ? parseInt(req.query.routeId as string) : undefined;
       const rawCategory = req.query.category ? String(req.query.category).trim() : undefined;
       const category = rawCategory && rawCategory.toLowerCase() !== 'all' ? rawCategory : undefined;
+      const rawProductId = req.query.productId ? parseInt(req.query.productId as string, 10) : undefined;
+      const productId = rawProductId && Number.isFinite(rawProductId) && rawProductId > 0 ? rawProductId : undefined;
 
-      const report = await getSalesReport(type, date, routeId, category);
+      const report = await getSalesReport(type, date, routeId, category, productId);
       res.json(report);
     } catch (e: any) {
       console.error("Error generating sales report:", e);

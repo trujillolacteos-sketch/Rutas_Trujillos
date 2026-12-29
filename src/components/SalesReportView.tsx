@@ -21,12 +21,16 @@ import {
   Minus,
   Tag,
   X,
-  ArrowLeft
+  ArrowLeft,
+  Box,
+  Check,
+  GitCompareArrows
 } from 'lucide-react';
 import {
   ResponsiveContainer,
   ComposedChart,
   BarChart,
+  LineChart,
   Bar,
   Line,
   XAxis,
@@ -43,8 +47,21 @@ interface TopItem {
   amount: number;
   avgPrice: number;
   orderCount?: number;
+  clientCount?: number;
   category?: string;
   sharePct?: number;
+  prevAmount?: number;
+  prevPieces?: number;
+  growthPrevAmountPct?: number;
+  growthPrevAmountDiff?: number;
+  growthPrevPiecesPct?: number;
+  growthPrevPiecesDiff?: number;
+  lastYearAmount?: number;
+  lastYearPieces?: number;
+  growthLastYearAmountPct?: number;
+  growthLastYearAmountDiff?: number;
+  growthLastYearPiecesPct?: number;
+  growthLastYearPiecesDiff?: number;
 }
 
 interface CategorySummaryItem {
@@ -56,11 +73,22 @@ interface CategorySummaryItem {
   sharePct: number;
 }
 
+interface SkuTimeSeriesPoint {
+  label: string;
+  dateKey: string;
+  bySku: Record<string, { amount: number; pieces: number }>;
+}
+
+const COMPARE_COLORS = ['#2563eb', '#10b981', '#f59e0b', '#8b5cf6', '#ef4444'];
+
 interface SalesReportData {
   periodType: 'weekly' | 'monthly' | 'yearly';
   periodLabel: string;
   selectedCategory: string;
+  selectedProductId: number | null;
+  selectedProductName: string | null;
   availableCategories: string[];
+  availableSkus: { id: number; name: string }[];
   currentRange: { start: string; end: string };
   previousRange: { start: string; end: string };
   lastYearRange: { start: string; end: string };
@@ -122,6 +150,7 @@ interface SalesReportData {
     anterior: number;
     anoPasado: number;
   }[];
+  skuTimeSeries: SkuTimeSeriesPoint[];
   categorySummary: {
     byAmount: CategorySummaryItem[];
     byPieces: CategorySummaryItem[];
@@ -157,7 +186,27 @@ export default function SalesReportView({ state, role, user }: { state: AppState
     isOperator && operatorRoute ? String(operatorRoute.id) : 'all'
   );
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
+  const [selectedProductId, setSelectedProductId] = useState<number | null>(null);
+  const [compareSkuIds, setCompareSkuIds] = useState<number[]>([]);
+  const [compareMetric, setCompareMetric] = useState<'amount' | 'pieces'>('amount');
+  const [compareChartType, setCompareChartType] = useState<'line' | 'bar'>('line');
+
   const isCategoryFiltered = selectedCategory !== 'all';
+  const isSkuFiltered = isCategoryFiltered && selectedProductId !== null;
+
+  const handleSelectCategory = (cat: string) => {
+    setSelectedCategory(cat);
+    setSelectedProductId(null);
+    setCompareSkuIds([]);
+  };
+
+  const toggleCompareSku = (skuId: number) => {
+    setCompareSkuIds(prev => {
+      if (prev.includes(skuId)) return prev.filter(id => id !== skuId);
+      if (prev.length >= 5) return prev; // max 5 SKUs side-by-side
+      return [...prev, skuId];
+    });
+  };
 
   useEffect(() => {
     if (isOperator && operatorRoute) {
@@ -192,6 +241,9 @@ export default function SalesReportView({ state, role, user }: { state: AppState
       }
       if (selectedCategory !== 'all') {
         params.append('category', selectedCategory);
+        if (selectedProductId !== null) {
+          params.append('productId', String(selectedProductId));
+        }
       }
 
       const res = await apiFetch(`/api/reports/sales?${params.toString()}`, { headers });
@@ -211,7 +263,7 @@ export default function SalesReportView({ state, role, user }: { state: AppState
 
   useEffect(() => {
     fetchReport();
-  }, [periodType, targetDate, selectedRoute, selectedCategory, isOperator, operatorRoute]);
+  }, [periodType, targetDate, selectedRoute, selectedCategory, selectedProductId, isOperator, operatorRoute]);
 
   // Date navigation handlers
   const handlePrevPeriod = () => {
@@ -268,6 +320,30 @@ export default function SalesReportView({ state, role, user }: { state: AppState
     );
   };
 
+  // Compact % pill for SKU rows & comparison table
+  const renderMiniPctBadge = (label: string, pct?: number) => {
+    const val = typeof pct === 'number' ? pct : 0;
+    const isPositive = val > 0;
+    const isZero = val === 0;
+    const colorClasses = isPositive
+      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+      : isZero
+      ? 'bg-slate-100 text-slate-500 border-slate-200'
+      : 'bg-rose-50 text-rose-700 border-rose-200';
+    const Icon = isPositive ? ArrowUpRight : isZero ? Minus : ArrowDownRight;
+
+    return (
+      <span
+        className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[10px] font-semibold border whitespace-nowrap ${colorClasses}`}
+        title={`${label}: ${isPositive ? '+' : ''}${val}%`}
+      >
+        <span className="opacity-70 mr-0.5">{label}</span>
+        <Icon className="w-2.5 h-2.5 shrink-0" />
+        <span>{`${isPositive ? '+' : ''}${val}%`}</span>
+      </span>
+    );
+  };
+
   // Active category summary items (used when NO category filter is selected)
   const activeCategoryItems = useMemo(() => {
     if (!report || !report.categorySummary) return [];
@@ -308,6 +384,48 @@ export default function SalesReportView({ state, role, user }: { state: AppState
     }
     return list;
   }, [report?.availableCategories, isCategoryFiltered, selectedCategory]);
+
+  // Available SKUs within the active category
+  const availableSkus = useMemo(() => {
+    if (!isCategoryFiltered || !report) return [];
+    const list = report.availableSkus || [];
+    if (selectedProductId !== null && !list.some(s => s.id === selectedProductId)) {
+      return [...list, { id: selectedProductId, name: report.selectedProductName || `SKU #${selectedProductId}` }];
+    }
+    return list;
+  }, [isCategoryFiltered, report, selectedProductId]);
+
+  // Selected SKUs for side-by-side comparison (Option 3)
+  const comparedSkus = useMemo(() => {
+    if (!isCategoryFiltered || !report || compareSkuIds.length === 0) return [];
+    const allSkus = report.topProducts.byAmount || [];
+    return compareSkuIds
+      .map(id => allSkus.find(s => s.id === id))
+      .filter((s): s is TopItem => Boolean(s));
+  }, [isCategoryFiltered, report, compareSkuIds]);
+
+  const multiSkuChartData = useMemo(() => {
+    if (!report?.skuTimeSeries || comparedSkus.length < 2) return [];
+    return report.skuTimeSeries.map(pt => {
+      const row: Record<string, any> = { label: pt.label, dateKey: pt.dateKey };
+      comparedSkus.forEach(sku => {
+        const entry = pt.bySku?.[String(sku.id)];
+        row[`sku_${sku.id}`] = compareMetric === 'amount' ? (entry?.amount || 0) : (entry?.pieces || 0);
+        row[`sku_${sku.id}_amount`] = entry?.amount || 0;
+        row[`sku_${sku.id}_pieces`] = entry?.pieces || 0;
+      });
+      return row;
+    });
+  }, [report?.skuTimeSeries, comparedSkus, compareMetric]);
+
+  const handleCompareTopSkus = () => {
+    if (!report?.topProducts?.byAmount) return;
+    const topIds = report.topProducts.byAmount.slice(0, 3).map(s => s.id);
+    if (topIds.length >= 2) {
+      setCompareSkuIds(topIds);
+      setTopCategory('products');
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -434,7 +552,7 @@ export default function SalesReportView({ state, role, user }: { state: AppState
             <Tag className={`w-3.5 h-3.5 shrink-0 ${isCategoryFiltered ? 'text-indigo-600' : 'text-slate-400'}`} />
             <select
               value={selectedCategory}
-              onChange={e => setSelectedCategory(e.target.value)}
+              onChange={e => handleSelectCategory(e.target.value)}
               className="bg-transparent text-xs font-semibold outline-none cursor-pointer max-w-[170px]"
               title="Filtrar reporte por categoría"
             >
@@ -447,7 +565,7 @@ export default function SalesReportView({ state, role, user }: { state: AppState
             </select>
             {isCategoryFiltered && (
               <button
-                onClick={() => setSelectedCategory('all')}
+                onClick={() => handleSelectCategory('all')}
                 title="Quitar filtro de categoría"
                 className="p-0.5 rounded-md hover:bg-indigo-100 text-indigo-600 transition-colors"
               >
@@ -455,6 +573,44 @@ export default function SalesReportView({ state, role, user }: { state: AppState
               </button>
             )}
           </div>
+
+          {/* SKU Filter (only visible when a Category is selected) */}
+          {isCategoryFiltered && (
+            <div
+              className={`flex items-center gap-1.5 rounded-xl px-2.5 py-1 border transition-colors ${
+                isSkuFiltered
+                  ? 'bg-violet-50 border-violet-300 text-violet-800'
+                  : 'bg-slate-50 border-slate-200 text-slate-700'
+              }`}
+            >
+              <Box className={`w-3.5 h-3.5 shrink-0 ${isSkuFiltered ? 'text-violet-600' : 'text-slate-400'}`} />
+              <select
+                value={selectedProductId === null ? 'all' : String(selectedProductId)}
+                onChange={e => {
+                  const v = e.target.value;
+                  setSelectedProductId(v === 'all' ? null : parseInt(v, 10));
+                }}
+                className="bg-transparent text-xs font-semibold outline-none cursor-pointer max-w-[210px]"
+                title="Filtrar por un SKU específico de esta categoría"
+              >
+                <option value="all">{`Todos los SKUs (${availableSkus.length})`}</option>
+                {availableSkus.map(sku => (
+                  <option key={sku.id} value={sku.id}>
+                    {sku.name}
+                  </option>
+                ))}
+              </select>
+              {isSkuFiltered && (
+                <button
+                  onClick={() => setSelectedProductId(null)}
+                  title="Quitar filtro de SKU"
+                  className="p-0.5 rounded-md hover:bg-violet-100 text-violet-700 transition-colors"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+          )}
 
           {/* Refresh button */}
           <button
@@ -468,29 +624,60 @@ export default function SalesReportView({ state, role, user }: { state: AppState
         </div>
       </div>
 
-      {/* Active Category Filter Banner */}
+      {/* Active Category / SKU Filter Banner */}
       {isCategoryFiltered && (
-        <div className="bg-indigo-50/90 border border-indigo-200 px-4 py-3 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 text-indigo-900">
-            <div className="w-8 h-8 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0">
-              <Tag className="w-4 h-4" />
+        <div
+          className={`border px-4 py-3 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+            isSkuFiltered
+              ? 'bg-violet-50/90 border-violet-200'
+              : 'bg-indigo-50/90 border-indigo-200'
+          }`}
+        >
+          <div className="flex items-center gap-2.5 text-indigo-950">
+            <div
+              className={`w-8 h-8 rounded-xl text-white flex items-center justify-center shrink-0 ${
+                isSkuFiltered ? 'bg-violet-600' : 'bg-indigo-600'
+              }`}
+            >
+              {isSkuFiltered ? <Box className="w-4 h-4" /> : <Tag className="w-4 h-4" />}
             </div>
             <div>
-              <p className="text-sm font-bold leading-tight">
-                {`Categoría activa: ${selectedCategory}`}
+              <p className="text-sm font-bold leading-tight flex items-center gap-1.5 flex-wrap">
+                <span>{selectedCategory}</span>
+                {isSkuFiltered && (
+                  <>
+                    <ChevronRight className="w-3.5 h-3.5 text-violet-400" />
+                    <span className="text-violet-800">
+                      {report?.selectedProductName || `SKU #${selectedProductId}`}
+                    </span>
+                  </>
+                )}
               </p>
-              <p className="text-xs text-indigo-700/80">
-                Los indicadores, gráficas y clientes muestran únicamente esta categoría, con desglose por SKU habilitado abajo.
+              <p className={`text-xs ${isSkuFiltered ? 'text-violet-700/80' : 'text-indigo-700/80'}`}>
+                {isSkuFiltered
+                  ? 'Indicadores, gráficas Actual vs Anterior vs Año Pasado y Top Clientes filtrados exclusivamente a este SKU.'
+                  : 'Indicadores, gráficas y clientes filtrados a esta categoría. Abajo puedes ver variaciones por SKU, entrar al detalle de 1 SKU o marcar varios para compararlos.'}
               </p>
             </div>
           </div>
-          <button
-            onClick={() => setSelectedCategory('all')}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-xs font-bold shadow-sm transition-colors self-start sm:self-center shrink-0"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            Ver todas las categorías
-          </button>
+          <div className="flex flex-wrap items-center gap-2 self-start sm:self-center shrink-0">
+            {isSkuFiltered && (
+              <button
+                onClick={() => setSelectedProductId(null)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-violet-100 text-violet-700 border border-violet-200 text-xs font-bold shadow-sm transition-colors"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                {`Volver a ${selectedCategory}`}
+              </button>
+            )}
+            <button
+              onClick={() => handleSelectCategory('all')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-xs font-bold shadow-sm transition-colors"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              Todas las categorías
+            </button>
+          </div>
         </div>
       )}
 
@@ -921,6 +1108,289 @@ export default function SalesReportView({ state, role, user }: { state: AppState
         </div>
       </div>
 
+      {/* Panel Comparador Frente a Frente de 2 a 5 SKUs (solo cuando se marcan 2+ SKUs dentro de una categoría) */}
+      {isCategoryFiltered && comparedSkus.length >= 2 && (
+        <div className="bg-white p-6 rounded-2xl border-2 border-indigo-200 shadow-sm space-y-5">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-slate-100">
+            <div>
+              <h3 className="font-bold text-slate-900 text-lg flex items-center gap-2">
+                <GitCompareArrows className="w-5 h-5 text-indigo-600" />
+                {`Comparativa Frente a Frente (${comparedSkus.length} SKUs — ${selectedCategory})`}
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Evolución en el periodo seleccionado y tabla comparativa lado a lado
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {/* Metric Toggle */}
+              <div className="bg-slate-100 p-1 rounded-xl flex items-center border border-slate-200">
+                <button
+                  onClick={() => setCompareMetric('amount')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                    compareMetric === 'amount'
+                      ? 'bg-white text-emerald-700 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Monto ($)
+                </button>
+                <button
+                  onClick={() => setCompareMetric('pieces')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                    compareMetric === 'pieces'
+                      ? 'bg-white text-purple-700 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Piezas
+                </button>
+              </div>
+
+              {/* Chart Type Toggle */}
+              <div className="bg-slate-100 p-1 rounded-xl flex items-center border border-slate-200">
+                <button
+                  onClick={() => setCompareChartType('line')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                    compareChartType === 'line'
+                      ? 'bg-white text-indigo-700 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Líneas
+                </button>
+                <button
+                  onClick={() => setCompareChartType('bar')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                    compareChartType === 'bar'
+                      ? 'bg-white text-indigo-700 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Barras
+                </button>
+              </div>
+
+              <button
+                onClick={() => setCompareSkuIds([])}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-rose-50 hover:text-rose-700 text-slate-600 text-xs font-bold transition-colors"
+              >
+                <X className="w-3.5 h-3.5" />
+                Cerrar
+              </button>
+            </div>
+          </div>
+
+          {/* Selected SKU pills */}
+          <div className="flex flex-wrap items-center gap-2">
+            {comparedSkus.map((sku, idx) => {
+              const color = COMPARE_COLORS[idx % COMPARE_COLORS.length];
+              return (
+                <span
+                  key={sku.id}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-50 border border-slate-200 text-xs font-semibold text-slate-800"
+                >
+                  <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: color }} />
+                  <span className="max-w-[220px] truncate">{sku.name}</span>
+                  <button
+                    onClick={() => toggleCompareSku(sku.id)}
+                    className="text-slate-400 hover:text-rose-600 ml-0.5"
+                    title="Quitar de la comparativa"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </span>
+              );
+            })}
+          </div>
+
+          {/* Multi-SKU Trend Chart */}
+          <div className="h-72 w-full">
+            {multiSkuChartData.length > 0 ? (
+              <ResponsiveContainer width="100%" height="100%">
+                {compareChartType === 'line' ? (
+                  <LineChart data={multiSkuChartData} margin={{ top: 10, right: 20, left: 10, bottom: 0 }}>
+                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
+                    <XAxis dataKey="label" stroke="#64748b" fontSize={12} tickLine={false} />
+                    <YAxis
+                      stroke="#64748b"
+                      fontSize={12}
+                      tickLine={false}
+                      axisLine={false}
+                      tickFormatter={val =>
+                        compareMetric === 'amount'
+                          ? `$${val >= 1000 ? `${(val / 1000).toFixed(0)}k` : val}`
+                          : `${val >= 1000 ? `${(val / 1000).toFixed(1)}k` : val} pz`
+                      }
+                    />
+                    <Tooltip
+                      content={({ active, payload, label }) => {
+                        if (!active || !payload || !payload.length) return null;
+                        const row = payload[0].payload;
+                        return (
+                          <div className="bg-white p-3.5 rounded-xl shadow-xl border border-slate-200 text-xs space-y-2 max-w-xs">
+                            <p className="font-bold text-slate-800 border-b border-slate-100 pb-1 text-sm">{label}</p>
+                            {comparedSkus.map((sku, idx) => {
+                              const color = COMPARE_COLORS[idx % COMPARE_COLORS.length];
+                              const amt = row[`sku_${sku.id}_amount`] || 0;
+                              const pcs = row[`sku_${sku.id}_pieces`] || 0;
+                              return (
+                                <div key={sku.id} className="flex items-center justify-between gap-4">
+                                  <span className="flex items-center gap-1.5 min-w-0">
+                                    <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: color }} />
+                                    <span className="truncate text-slate-700 font-medium">{sku.name}</span>
+                                  </span>
+                                  <span className="font-bold text-slate-900 shrink-0">
+                                    {compareMetric === 'amount'
+                                      ? `$${amt.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 })} (${pcs} pz)`
+                                      : `${pcs.toLocaleString()} pz ($${amt.toLocaleString(undefined, { maximumFractionDigits: 0 })})`}
+                                  </span>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        );
+                      }}
+                    />
+                    <Legend verticalAlign="top" height={36} />
+                    {comparedSkus.map((sku, idx) => {
+                      const color = COMPARE_COLORS[idx % COMPARE_COLORS.length];
+                      return (
+                        <Line
+                          key={sku.id}
+                          type="monotone"
+                          dataKey={`sku_${sku.id}`}
+                          name={sku.name}
+                          stroke={color}
+                          strokeWidth={2.5}
+                          dot={{ r: 4, fill: color, strokeWidth: 2, stroke: '#ffffff' }}
+                          activeDot={{ r: 6 }}
+                        />
+                      );
+                    })}
+                  </LineChart>
+                ) : (
+                  <BarChart data={multiSkuChartData} margin={{ top: 10, right: 20, left: 10, bottom: 0 }}>
+                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#f1f5f9" />
+                    <XAxis dataKey="label" stroke="#64748b" fontSize={12} tickLine={false} />
+                    <YAxis
+                      stroke="#64748b"
+                      fontSize={12}
+                      tickLine={false}
+                      axisLine={false}
+                      tickFormatter={val =>
+                        compareMetric === 'amount'
+                          ? `$${val >= 1000 ? `${(val / 1000).toFixed(0)}k` : val}`
+                          : `${val >= 1000 ? `${(val / 1000).toFixed(1)}k` : val} pz`
+                      }
+                    />
+                    <Tooltip
+                      formatter={(val: number, name: string) => [
+                        compareMetric === 'amount' ? `$${val.toLocaleString()}` : `${val.toLocaleString()} pzas`,
+                        name,
+                      ]}
+                      labelStyle={{ fontWeight: 'bold' }}
+                    />
+                    <Legend verticalAlign="top" height={36} />
+                    {comparedSkus.map((sku, idx) => {
+                      const color = COMPARE_COLORS[idx % COMPARE_COLORS.length];
+                      return (
+                        <Bar
+                          key={sku.id}
+                          dataKey={`sku_${sku.id}`}
+                          name={sku.name}
+                          fill={color}
+                          radius={[4, 4, 0, 0]}
+                          maxBarSize={26}
+                        />
+                      );
+                    })}
+                  </BarChart>
+                )}
+              </ResponsiveContainer>
+            ) : (
+              <div className="h-full flex items-center justify-center text-slate-400 text-sm">
+                Sin serie temporal para comparar en este periodo
+              </div>
+            )}
+          </div>
+
+          {/* Side-by-side comparison table */}
+          <div className="overflow-x-auto rounded-xl border border-slate-200">
+            <table className="w-full text-xs">
+              <thead>
+                <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 uppercase tracking-wider text-[10px]">
+                  <th className="text-left px-3 py-2.5 font-bold">SKU</th>
+                  <th className="text-right px-3 py-2.5 font-bold">Venta ($)</th>
+                  <th className="text-center px-3 py-2.5 font-bold">vs Ant. / Año ($)</th>
+                  <th className="text-right px-3 py-2.5 font-bold">Piezas</th>
+                  <th className="text-center px-3 py-2.5 font-bold">vs Ant. / Año (Pzas)</th>
+                  <th className="text-right px-3 py-2.5 font-bold">Precio Prom.</th>
+                  <th className="text-right px-3 py-2.5 font-bold">% Cat.</th>
+                  <th className="text-right px-3 py-2.5 font-bold">Clientes</th>
+                  <th className="text-right px-3 py-2.5 font-bold">Acción</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {comparedSkus.map((sku, idx) => {
+                  const color = COMPARE_COLORS[idx % COMPARE_COLORS.length];
+                  const isActiveDetail = selectedProductId === sku.id;
+                  return (
+                    <tr key={sku.id} className={isActiveDetail ? 'bg-violet-50/50' : 'hover:bg-slate-50'}>
+                      <td className="px-3 py-2.5 font-semibold text-slate-900">
+                        <div className="flex items-center gap-2">
+                          <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: color }} />
+                          <span className="max-w-[240px] truncate">{sku.name}</span>
+                        </div>
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-bold text-emerald-700 whitespace-nowrap">
+                        {`$${sku.amount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <div className="flex items-center justify-center gap-1 flex-wrap">
+                          {renderMiniPctBadge('Ant', sku.growthPrevAmountPct)}
+                          {renderMiniPctBadge('Año', sku.growthLastYearAmountPct)}
+                        </div>
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-bold text-slate-800 whitespace-nowrap">
+                        {`${sku.pieces.toLocaleString()} pzas`}
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <div className="flex items-center justify-center gap-1 flex-wrap">
+                          {renderMiniPctBadge('Ant', sku.growthPrevPiecesPct)}
+                          {renderMiniPctBadge('Año', sku.growthLastYearPiecesPct)}
+                        </div>
+                      </td>
+                      <td className="px-3 py-2.5 text-right text-slate-600 whitespace-nowrap">
+                        {`$${sku.avgPrice.toFixed(2)}`}
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-semibold text-indigo-700 whitespace-nowrap">
+                        {`${sku.sharePct ?? 0}%`}
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-semibold text-slate-700 whitespace-nowrap">
+                        {sku.clientCount ?? 0}
+                      </td>
+                      <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                        <button
+                          onClick={() => setSelectedProductId(isActiveDetail ? null : sku.id)}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors ${
+                            isActiveDetail
+                              ? 'bg-violet-600 text-white border-violet-600'
+                              : 'bg-white hover:bg-violet-50 text-violet-700 border-violet-200'
+                          }`}
+                        >
+                          {isActiveDetail ? 'Viendo' : 'Ver detalle'}
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
       {/* Sección Top de Ventas en Piezas y Monto (Categorías por defecto, SKUs solo con filtro de categoría) */}
       <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm">
         <div className="flex flex-col md:flex-row md:items-center justify-between pb-4 mb-6 border-b border-slate-100 gap-4">
@@ -928,7 +1398,9 @@ export default function SalesReportView({ state, role, user }: { state: AppState
             <h3 className="font-bold text-slate-900 text-lg flex items-center gap-2 flex-wrap">
               <Award className="w-5 h-5 text-amber-500" />
               {topCategory === 'clients'
-                ? isCategoryFiltered
+                ? isSkuFiltered
+                  ? `Top Clientes — ${report?.selectedProductName || 'SKU'}`
+                  : isCategoryFiltered
                   ? `Top Clientes — ${selectedCategory}`
                   : 'Top Clientes del Periodo'
                 : isCategoryFiltered
@@ -936,7 +1408,7 @@ export default function SalesReportView({ state, role, user }: { state: AppState
                 : 'Ventas por Categoría'}
               {isCategoryFiltered && (
                 <button
-                  onClick={() => setSelectedCategory('all')}
+                  onClick={() => handleSelectCategory('all')}
                   className="ml-1 inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-xs font-semibold transition-colors"
                 >
                   <ArrowLeft className="w-3 h-3" />
@@ -946,16 +1418,41 @@ export default function SalesReportView({ state, role, user }: { state: AppState
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
               {topCategory === 'clients'
-                ? isCategoryFiltered
+                ? isSkuFiltered
+                  ? `Clientes líderes que compraron ${report?.selectedProductName || 'este SKU'} durante el periodo seleccionado`
+                  : isCategoryFiltered
                   ? `Clientes líderes en la categoría ${selectedCategory} durante el periodo seleccionado`
                   : 'Clientes líderes durante el periodo seleccionado'
                 : isCategoryFiltered
-                ? `SKUs vendidos dentro de ${selectedCategory} durante el periodo seleccionado`
+                ? `Marca 2 a 5 SKUs para compararlos frente a frente, o pulsa "Ver detalle" en un SKU para ver sus KPIs y clientes.`
                 : 'Resumen por categoría. Selecciona una categoría aquí o en el filtro superior para ver sus números y el desglose por SKU.'}
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {/* Quick multi-SKU compare action (only when category is active and >=2 SKUs exist) */}
+            {isCategoryFiltered && topCategory === 'products' && activeTopItems.length >= 2 && (
+              compareSkuIds.length >= 2 ? (
+                <button
+                  onClick={() => setCompareSkuIds([])}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-sm transition-colors"
+                >
+                  <GitCompareArrows className="w-3.5 h-3.5" />
+                  {`Comparando ${compareSkuIds.length} SKUs`}
+                  <X className="w-3 h-3 ml-0.5 opacity-80" />
+                </button>
+              ) : (
+                <button
+                  onClick={handleCompareTopSkus}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-xs font-bold transition-colors"
+                  title="Comparar los 3 SKUs principales frente a frente"
+                >
+                  <GitCompareArrows className="w-3.5 h-3.5" />
+                  {`Comparar Top ${Math.min(3, activeTopItems.length)}`}
+                </button>
+              )
+            )}
+
             {/* Category Toggle: Categorías/SKUs vs Clientes */}
             <div className="bg-slate-100 p-1 rounded-xl flex items-center border border-slate-200">
               <button
@@ -1006,6 +1503,21 @@ export default function SalesReportView({ state, role, user }: { state: AppState
           </div>
         </div>
 
+        {/* Hint when 1 SKU is checked for comparison */}
+        {isCategoryFiltered && topCategory === 'products' && compareSkuIds.length === 1 && (
+          <div className="mb-4 px-3.5 py-2 rounded-xl bg-indigo-50 border border-indigo-200 text-xs text-indigo-800 flex items-center justify-between gap-2">
+            <span className="font-medium">
+              Has marcado 1 SKU. Selecciona al menos <strong>1 SKU más</strong> (hasta 5) para abrir la gráfica y tabla comparativa frente a frente.
+            </span>
+            <button
+              onClick={() => setCompareSkuIds([])}
+              className="text-indigo-600 hover:text-indigo-900 font-bold shrink-0"
+            >
+              Cancelar
+            </button>
+          </div>
+        )}
+
         {/* Top List: Categories when unfiltered & on 'products' tab; SKUs only when category filter is active; Clients when on 'clients' tab */}
         <div className="space-y-3">
           {topCategory === 'products' && !isCategoryFiltered ? (
@@ -1018,7 +1530,7 @@ export default function SalesReportView({ state, role, user }: { state: AppState
                   <button
                     key={cat.name}
                     type="button"
-                    onClick={() => setSelectedCategory(cat.name)}
+                    onClick={() => handleSelectCategory(cat.name)}
                     className="w-full text-left p-3.5 bg-slate-50 hover:bg-indigo-50/70 rounded-xl border border-slate-100 hover:border-indigo-200 transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-3 group cursor-pointer"
                     title={`Ver números y SKUs de ${cat.name}`}
                   >
@@ -1103,13 +1615,55 @@ export default function SalesReportView({ state, role, user }: { state: AppState
             activeTopItems.map((item, idx) => {
               const mainVal = topMetric === 'amount' ? item.amount : item.pieces;
               const barPercent = Math.min(100, Math.round((mainVal / maxTopValue) * 100));
+              const isSkuRow = topCategory === 'products' && isCategoryFiltered;
+              const isChecked = isSkuRow && compareSkuIds.includes(item.id);
+              const compareIdx = isChecked ? compareSkuIds.indexOf(item.id) : -1;
+              const isActiveDetail = isSkuRow && selectedProductId === item.id;
+              const prevPct = topMetric === 'amount' ? item.growthPrevAmountPct : item.growthPrevPiecesPct;
+              const lyPct = topMetric === 'amount' ? item.growthLastYearAmountPct : item.growthLastYearPiecesPct;
 
               return (
                 <div
                   key={item.id || idx}
-                  className="p-3.5 bg-slate-50 hover:bg-slate-100/80 rounded-xl border border-slate-100 transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  className={`p-3.5 rounded-xl border transition-all flex flex-col lg:flex-row lg:items-center justify-between gap-3 ${
+                    isActiveDetail
+                      ? 'bg-violet-50/70 border-violet-300 shadow-sm'
+                      : isChecked
+                      ? 'bg-indigo-50/50 border-indigo-200'
+                      : 'bg-slate-50 hover:bg-slate-100/80 border-slate-100'
+                  }`}
                 >
                   <div className="flex items-center gap-3 min-w-0 flex-1">
+                    {/* Multi-SKU Compare Checkbox */}
+                    {isSkuRow && (
+                      <button
+                        type="button"
+                        onClick={() => toggleCompareSku(item.id)}
+                        disabled={!isChecked && compareSkuIds.length >= 5}
+                        title={
+                          isChecked
+                            ? 'Quitar de comparativa'
+                            : compareSkuIds.length >= 5
+                            ? 'Máximo 5 SKUs simultáneos'
+                            : 'Marcar para comparar frente a frente'
+                        }
+                        className={`w-5 h-5 rounded-md border flex items-center justify-center shrink-0 transition-colors ${
+                          isChecked
+                            ? 'text-white border-transparent'
+                            : compareSkuIds.length >= 5
+                            ? 'bg-slate-100 border-slate-200 opacity-40 cursor-not-allowed'
+                            : 'bg-white border-slate-300 hover:border-indigo-400 cursor-pointer'
+                        }`}
+                        style={
+                          isChecked
+                            ? { backgroundColor: COMPARE_COLORS[compareIdx % COMPARE_COLORS.length] }
+                            : undefined
+                        }
+                      >
+                        {isChecked && <Check className="w-3.5 h-3.5 stroke-[3]" />}
+                      </button>
+                    )}
+
                     {/* Position Badge */}
                     <span
                       className={`w-7 h-7 rounded-lg flex items-center justify-center font-bold text-xs shrink-0 ${
@@ -1126,12 +1680,34 @@ export default function SalesReportView({ state, role, user }: { state: AppState
                     </span>
 
                     <div className="min-w-0 flex-1">
-                      <div className="flex items-center justify-between gap-2 mb-1">
-                        <div className="flex items-center gap-2 min-w-0">
-                          <h4 className="font-semibold text-slate-900 text-sm truncate">{item.name}</h4>
-                          {typeof item.sharePct === 'number' && topCategory === 'products' && (
+                      <div className="flex items-center justify-between gap-2 mb-1 flex-wrap">
+                        <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                          {isSkuRow ? (
+                            <button
+                              type="button"
+                              onClick={() => setSelectedProductId(isActiveDetail ? null : item.id)}
+                              className="font-semibold text-slate-900 hover:text-violet-700 text-sm truncate text-left transition-colors cursor-pointer"
+                              title="Ver KPIs, gráficas y clientes exclusivos de este SKU"
+                            >
+                              {item.name}
+                            </button>
+                          ) : (
+                            <h4 className="font-semibold text-slate-900 text-sm truncate">{item.name}</h4>
+                          )}
+                          {typeof item.sharePct === 'number' && isSkuRow && (
                             <span className="text-[11px] font-semibold text-indigo-600 shrink-0">
                               {`${item.sharePct}%`}
+                            </span>
+                          )}
+                          {isSkuRow && typeof item.clientCount === 'number' && item.clientCount > 0 && (
+                            <span className="hidden sm:inline-flex items-center gap-0.5 text-[10px] font-medium text-slate-500 bg-white border border-slate-200 px-1.5 py-0.5 rounded-md shrink-0">
+                              <Users className="w-2.5 h-2.5" />
+                              {item.clientCount}
+                            </span>
+                          )}
+                          {isActiveDetail && (
+                            <span className="px-2 py-0.5 rounded-md bg-violet-600 text-white text-[10px] font-bold shrink-0">
+                              Viendo detalle
                             </span>
                           )}
                         </div>
@@ -1151,11 +1727,24 @@ export default function SalesReportView({ state, role, user }: { state: AppState
                           style={{ width: `${barPercent}%` }}
                         ></div>
                       </div>
+
+                      {/* Option 1: Automatic vs Anterior & vs Año Pasado badges for each SKU */}
+                      {isSkuRow && (
+                        <div className="flex items-center gap-1.5 mt-2 flex-wrap">
+                          {renderMiniPctBadge('vs Ant.', prevPct)}
+                          {renderMiniPctBadge('vs Año', lyPct)}
+                          <span className="text-[10px] text-slate-400 ml-1 hidden sm:inline">
+                            {topMetric === 'amount'
+                              ? `(Ant: $${(item.prevAmount ?? 0).toLocaleString(undefined, { maximumFractionDigits: 0 })} • Año pas.: $${(item.lastYearAmount ?? 0).toLocaleString(undefined, { maximumFractionDigits: 0 })})`
+                              : `(Ant: ${(item.prevPieces ?? 0).toLocaleString()} pz • Año pas.: ${(item.lastYearPieces ?? 0).toLocaleString()} pz)`}
+                          </span>
+                        </div>
+                      )}
                     </div>
                   </div>
 
-                  {/* Right numbers */}
-                  <div className="flex items-center gap-6 self-end sm:self-center shrink-0 pl-10 sm:pl-0">
+                  {/* Right numbers + Drill-down button */}
+                  <div className="flex items-center gap-5 self-end lg:self-center shrink-0 pl-10 lg:pl-0">
                     <div className="text-right">
                       <span className="text-xs text-slate-400 block font-medium">Piezas</span>
                       <span className="text-sm font-bold text-slate-800">
@@ -1169,6 +1758,22 @@ export default function SalesReportView({ state, role, user }: { state: AppState
                         {`$${item.amount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
                       </span>
                     </div>
+
+                    {isSkuRow && (
+                      <button
+                        type="button"
+                        onClick={() => setSelectedProductId(isActiveDetail ? null : item.id)}
+                        className={`inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-1.5 rounded-lg border transition-colors ${
+                          isActiveDetail
+                            ? 'bg-violet-600 text-white border-violet-600 hover:bg-violet-700'
+                            : 'bg-white text-violet-700 border-violet-200 hover:bg-violet-50'
+                        }`}
+                        title={isActiveDetail ? 'Volver a toda la categoría' : 'Filtrar todo el reporte a este SKU'}
+                      >
+                        {isActiveDetail ? 'Quitar' : 'Detalle'}
+                        {!isActiveDetail && <ChevronRight className="w-3.5 h-3.5" />}
+                      </button>
+                    )}
                   </div>
                 </div>
               );

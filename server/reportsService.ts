@@ -52,8 +52,21 @@ export interface TopItem {
   amount: number;
   avgPrice: number;
   orderCount?: number;
+  clientCount?: number;
   category?: string;
   sharePct?: number;
+  prevAmount?: number;
+  prevPieces?: number;
+  growthPrevAmountPct?: number;
+  growthPrevAmountDiff?: number;
+  growthPrevPiecesPct?: number;
+  growthPrevPiecesDiff?: number;
+  lastYearAmount?: number;
+  lastYearPieces?: number;
+  growthLastYearAmountPct?: number;
+  growthLastYearAmountDiff?: number;
+  growthLastYearPiecesPct?: number;
+  growthLastYearPiecesDiff?: number;
 }
 
 export interface CategorySummaryItem {
@@ -65,11 +78,20 @@ export interface CategorySummaryItem {
   sharePct: number;
 }
 
+export interface SkuTimeSeriesPoint {
+  label: string;
+  dateKey: string;
+  bySku: Record<string, { amount: number; pieces: number }>;
+}
+
 export interface SalesReportResponse {
   periodType: 'weekly' | 'monthly' | 'yearly';
   periodLabel: string;
   selectedCategory: string;
+  selectedProductId: number | null;
+  selectedProductName: string | null;
   availableCategories: string[];
+  availableSkus: { id: number; name: string }[];
   currentRange: { start: string; end: string };
   previousRange: { start: string; end: string };
   lastYearRange: { start: string; end: string };
@@ -81,6 +103,7 @@ export interface SalesReportResponse {
     anterior: number;
     anoPasado: number;
   }[];
+  skuTimeSeries: SkuTimeSeriesPoint[];
   categorySummary: {
     byAmount: CategorySummaryItem[];
     byPieces: CategorySummaryItem[];
@@ -383,6 +406,21 @@ function buildComparisonKPIs(
   };
 }
 
+function parseMonthIndexFromGroup(m: any, key: string): number {
+  const fromStr = m.__range?.[key]?.from || '';
+  if (fromStr) {
+    const idx = parseInt(fromStr.split('-')[1], 10) - 1;
+    if (idx >= 0 && idx <= 11) return idx;
+  }
+  const label = String(m[key] || '').toLowerCase();
+  const enMonths = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+  const esMonths = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
+  for (let i = 0; i < 12; i++) {
+    if (label.startsWith(enMonths[i]) || label.startsWith(esMonths[i])) return i;
+  }
+  return -1;
+}
+
 const MONTH_NAMES = [
   'Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio',
   'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'
@@ -394,19 +432,28 @@ export async function getSalesReport(
   type: 'weekly' | 'monthly' | 'yearly',
   targetDateStr?: string,
   routeId?: number,
-  category?: string
+  category?: string,
+  productId?: number
 ): Promise<SalesReportResponse> {
   const targetDate = targetDateStr ? new Date(targetDateStr + (targetDateStr.includes('T') ? '' : 'T12:00:00')) : new Date();
   const catIndex = await getProductCategoryIndex();
 
-  const rawCat = (category || '').trim();
+  const validProductId = productId && Number.isFinite(productId) && productId > 0 ? productId : null;
+  let rawCat = (category || '').trim();
+  if ((!rawCat || rawCat.toLowerCase() === 'all') && validProductId) {
+    rawCat = catIndex.productIdToCategory.get(validProductId) || '';
+  }
+
   const isCategoryFiltered = rawCat !== '' && rawCat.toLowerCase() !== 'all';
   const canonicalCategory = isCategoryFiltered
     ? (catIndex.categoryLowerToCanonical.get(rawCat.toLowerCase()) || rawCat)
     : 'all';
 
+  const activeProductId = isCategoryFiltered ? validProductId : null;
+  const activeProductName = activeProductId ? (catIndex.productIdToName.get(activeProductId) || `SKU #${activeProductId}`) : null;
+
   const baseCacheKey = `${type}_${formatDateStr(targetDate)}_${routeId || 'all'}`;
-  const cacheKey = `${baseCacheKey}_${canonicalCategory}`;
+  const cacheKey = `${baseCacheKey}_${canonicalCategory}_${activeProductId || 'all'}`;
 
   const cached = reportCache.get(cacheKey);
   if (cached && Date.now() - cached.timestamp < CACHE_TTL) {
@@ -497,9 +544,8 @@ export async function getSalesReport(
     return d;
   };
 
-  // Helper to obtain the period's available categories (for dropdown) when filtered by a single category
   const getAvailableCategoriesForPeriod = async (): Promise<string[]> => {
-    const cachedAll = reportCache.get(`${baseCacheKey}_all`);
+    const cachedAll = reportCache.get(`${baseCacheKey}_all_all`);
     if (cachedAll && Date.now() - cachedAll.timestamp < CACHE_TTL) {
       const list = [...cachedAll.data.availableCategories];
       if (isCategoryFiltered && !list.includes(canonicalCategory)) list.push(canonicalCategory);
@@ -519,106 +565,206 @@ export async function getSalesReport(
     return list;
   };
 
+  // Helper to attach prev & lastYear growth stats to SKU items
+  const buildSkuLookup = (rows: any[]) => {
+    const map = new Map<number, { amount: number; pieces: number }>();
+    let totalAmount = 0;
+    let totalPieces = 0;
+    for (const r of rows || []) {
+      const pid = Array.isArray(r.product_id) ? Number(r.product_id[0]) : 0;
+      const amt = Number(r.price_subtotal_incl || 0);
+      const qty = Number(r.qty || 0);
+      totalAmount += amt;
+      totalPieces += qty;
+      if (pid) {
+        const prev = map.get(pid) || { amount: 0, pieces: 0 };
+        prev.amount += amt;
+        prev.pieces += qty;
+        map.set(pid, prev);
+      }
+    }
+    return { map, totalAmount, totalPieces };
+  };
+
+  const enrichSkuItem = (
+    base: { id: number; name: string; pieces: number; amount: number; orderCount?: number; clientCount?: number },
+    totalCurrSales: number,
+    prevMap: Map<number, { amount: number; pieces: number }>,
+    lyMap: Map<number, { amount: number; pieces: number }>
+  ): TopItem => {
+    const prev = prevMap.get(base.id) || { amount: 0, pieces: 0 };
+    const ly = lyMap.get(base.id) || { amount: 0, pieces: 0 };
+    const gPrevAmt = calcGrowth(base.amount, prev.amount);
+    const gPrevPcs = calcGrowth(base.pieces, prev.pieces);
+    const gLyAmt = calcGrowth(base.amount, ly.amount);
+    const gLyPcs = calcGrowth(base.pieces, ly.pieces);
+
+    return {
+      id: base.id,
+      name: base.name,
+      category: canonicalCategory,
+      pieces: Math.round(base.pieces),
+      amount: Math.round(base.amount * 100) / 100,
+      avgPrice: base.pieces > 0 ? Math.round((base.amount / base.pieces) * 100) / 100 : 0,
+      orderCount: base.orderCount || 0,
+      clientCount: base.clientCount || 0,
+      sharePct: totalCurrSales > 0 ? Math.round((base.amount / totalCurrSales) * 1000) / 10 : 0,
+      prevAmount: Math.round(prev.amount * 100) / 100,
+      prevPieces: Math.round(prev.pieces),
+      growthPrevAmountPct: gPrevAmt.pct,
+      growthPrevAmountDiff: gPrevAmt.diff,
+      growthPrevPiecesPct: gPrevPcs.pct,
+      growthPrevPiecesDiff: Math.round(gPrevPcs.diff),
+      lastYearAmount: Math.round(ly.amount * 100) / 100,
+      lastYearPieces: Math.round(ly.pieces),
+      growthLastYearAmountPct: gLyAmt.pct,
+      growthLastYearAmountDiff: gLyAmt.diff,
+      growthLastYearPiecesPct: gLyPcs.pct,
+      growthLastYearPiecesDiff: Math.round(gLyPcs.diff),
+    };
+  };
+
   let response: SalesReportResponse;
 
   // =========================================================================
-  // PATH B: FILTERED BY A SPECIFIC CATEGORY (All KPIs, charts & SKUs scoped!)
+  // PATH B: FILTERED BY A SPECIFIC CATEGORY (and optionally 1 specific SKU!)
   // =========================================================================
   if (isCategoryFiltered) {
+    // If drilling into a single SKU, ensure the parent category report is cached so the UI keeps full SKU list + multi-SKU series
+    let parentCatReport: SalesReportResponse | null = null;
+    if (activeProductId) {
+      parentCatReport = await getSalesReport(type, targetDateStr, routeId, canonicalCategory, undefined);
+    }
+
     const catProductIds = catIndex.categoryToProductIds.get(canonicalCategory) || [];
-    const safeCatIds = catProductIds.length > 0 ? catProductIds : [-1];
+    const scopeIds = activeProductId
+      ? [activeProductId]
+      : (catProductIds.length > 0 ? catProductIds : [-1]);
 
     if (type === 'yearly') {
+      // Batch 1: Core aggregates & order counts (kept concise to avoid Odoo 429)
       const [
-        currLineAgg,
-        prevLineAgg,
-        lastYearLineAgg,
+        currSkuMonthGrouped,
+        prevSkuGrouped,
+        lySkuGrouped,
         currOrderCount,
         prevOrderCount,
         lastYearOrderCount,
-        currMonthsLines,
+      ] = await Promise.all([
+        executeKw(
+          'pos.order.line',
+          'read_group',
+          [buildLineDomain(currStart, currEnd, scopeIds), ['qty:sum', 'price_subtotal_incl:sum'], ['product_id', 'create_date:month']],
+          { lazy: false }
+        ),
+        executeKw('pos.order.line', 'read_group', [
+          buildLineDomain(prevStart, prevEnd, scopeIds),
+          ['qty:sum', 'price_subtotal_incl:sum'],
+          ['product_id'],
+          0,
+          200,
+        ]),
+        executeKw('pos.order.line', 'read_group', [
+          buildLineDomain(lastYearStart, lastYearEnd, scopeIds),
+          ['qty:sum', 'price_subtotal_incl:sum'],
+          ['product_id'],
+          0,
+          200,
+        ]),
+        executeKw('pos.order', 'search_count', [buildOrderDomain(currStart, currEnd, [['lines.product_id', 'in', scopeIds]])]),
+        executeKw('pos.order', 'search_count', [buildOrderDomain(prevStart, prevEnd, [['lines.product_id', 'in', scopeIds]])]),
+        executeKw('pos.order', 'search_count', [buildOrderDomain(lastYearStart, lastYearEnd, [['lines.product_id', 'in', scopeIds]])]),
+      ]);
+
+      // Batch 2: Monthly comparisons, clients & available categories
+      const [
         prevMonthsLines,
         lyMonthsLines,
         currMonthsOrders,
-        skuGroupedRes,
         availableCategories,
         currClientOrders,
         currCatLinesForClients,
       ] = await Promise.all([
-        executeKw('pos.order.line', 'read_group', [buildLineDomain(currStart, currEnd, safeCatIds), ['qty:sum', 'price_subtotal_incl:sum'], []]),
-        executeKw('pos.order.line', 'read_group', [buildLineDomain(prevStart, prevEnd, safeCatIds), ['qty:sum', 'price_subtotal_incl:sum'], []]),
-        executeKw('pos.order.line', 'read_group', [buildLineDomain(lastYearStart, lastYearEnd, safeCatIds), ['qty:sum', 'price_subtotal_incl:sum'], []]),
-        executeKw('pos.order', 'search_count', [buildOrderDomain(currStart, currEnd, [['lines.product_id', 'in', safeCatIds]])]),
-        executeKw('pos.order', 'search_count', [buildOrderDomain(prevStart, prevEnd, [['lines.product_id', 'in', safeCatIds]])]),
-        executeKw('pos.order', 'search_count', [buildOrderDomain(lastYearStart, lastYearEnd, [['lines.product_id', 'in', safeCatIds]])]),
-        executeKw('pos.order.line', 'read_group', [buildLineDomain(currStart, currEnd, safeCatIds), ['qty:sum', 'price_subtotal_incl:sum'], ['create_date:month']]),
-        executeKw('pos.order.line', 'read_group', [buildLineDomain(prevStart, prevEnd, safeCatIds), ['price_subtotal_incl:sum'], ['create_date:month']]),
-        executeKw('pos.order.line', 'read_group', [buildLineDomain(lastYearStart, lastYearEnd, safeCatIds), ['price_subtotal_incl:sum'], ['create_date:month']]),
-        executeKw('pos.order', 'read_group', [buildOrderDomain(currStart, currEnd, [['lines.product_id', 'in', safeCatIds]]), ['id:count'], ['date_order:month']]),
-        executeKw('pos.order.line', 'read_group', [
-          buildLineDomain(currStart, currEnd, safeCatIds),
-          ['qty:sum', 'price_subtotal_incl:sum'],
-          ['product_id'],
-          0,
-          100,
-          'price_subtotal_incl desc',
-        ]),
-        getAvailableCategoriesForPeriod(),
-        executeKw('pos.order', 'search_read', [buildOrderDomain(currStart, currEnd, [['lines.product_id', 'in', safeCatIds], ['partner_id', '!=', false]])], {
+        executeKw('pos.order.line', 'read_group', [buildLineDomain(prevStart, prevEnd, scopeIds), ['price_subtotal_incl:sum'], ['create_date:month']]),
+        executeKw('pos.order.line', 'read_group', [buildLineDomain(lastYearStart, lastYearEnd, scopeIds), ['price_subtotal_incl:sum'], ['create_date:month']]),
+        executeKw('pos.order', 'read_group', [buildOrderDomain(currStart, currEnd, [['lines.product_id', 'in', scopeIds]]), ['id:count'], ['date_order:month']]),
+        parentCatReport ? Promise.resolve(parentCatReport.availableCategories) : getAvailableCategoriesForPeriod(),
+        executeKw('pos.order', 'search_read', [buildOrderDomain(currStart, currEnd, [['lines.product_id', 'in', scopeIds], ['partner_id', '!=', false]])], {
           fields: ['id', 'partner_id'],
           limit: 15000,
         }),
-        executeKw('pos.order.line', 'search_read', [buildLineDomain(currStart, currEnd, safeCatIds)], {
-          fields: ['order_id', 'qty', 'price_subtotal_incl'],
+        executeKw('pos.order.line', 'search_read', [buildLineDomain(currStart, currEnd, scopeIds)], {
+          fields: ['order_id', 'product_id', 'qty', 'price_subtotal_incl'],
           limit: 25000,
         }),
       ]);
 
-      const currTotalSales = currLineAgg?.[0]?.price_subtotal_incl || 0;
-      const currTotalPieces = currLineAgg?.[0]?.qty || 0;
-      const prevTotalSales = prevLineAgg?.[0]?.price_subtotal_incl || 0;
-      const prevTotalPieces = prevLineAgg?.[0]?.qty || 0;
-      const lastYearTotalSales = lastYearLineAgg?.[0]?.price_subtotal_incl || 0;
-      const lastYearTotalPieces = lastYearLineAgg?.[0]?.qty || 0;
+      const prevLookup = buildSkuLookup(prevSkuGrouped || []);
+      const lyLookup = buildSkuLookup(lySkuGrouped || []);
 
+      let currTotalSales = 0;
+      let currTotalPieces = 0;
       const monthLinesMap: Record<number, { amount: number; pieces: number }> = {};
-      (currMonthsLines || []).forEach((m: any) => {
-        const fromStr = m.__range?.['create_date:month']?.from || '';
-        if (fromStr) {
-          const idx = parseInt(fromStr.split('-')[1], 10) - 1;
-          monthLinesMap[idx] = { amount: m.price_subtotal_incl || 0, pieces: m.qty || 0 };
+      const skuTotalsMap = new Map<number, { id: number; name: string; amount: number; pieces: number; orderCount: number }>();
+      const skuMonthSeriesMap: Record<number, Record<string, { amount: number; pieces: number }>> = {};
+
+      for (const row of currSkuMonthGrouped || []) {
+        const pid = Array.isArray(row.product_id) ? Number(row.product_id[0]) : 0;
+        const pname = Array.isArray(row.product_id) ? String(row.product_id[1] || 'Desconocido') : 'Desconocido';
+        const amt = Number(row.price_subtotal_incl || 0);
+        const qty = Number(row.qty || 0);
+        const cnt = Number(row.__count || 0);
+        const mIdx = parseMonthIndexFromGroup(row, 'create_date:month');
+
+        currTotalSales += amt;
+        currTotalPieces += qty;
+
+        if (mIdx >= 0 && mIdx <= 11) {
+          const prevM = monthLinesMap[mIdx] || { amount: 0, pieces: 0 };
+          prevM.amount += amt;
+          prevM.pieces += qty;
+          monthLinesMap[mIdx] = prevM;
+
+          if (pid) {
+            if (!skuMonthSeriesMap[mIdx]) skuMonthSeriesMap[mIdx] = {};
+            const pKey = String(pid);
+            const curS = skuMonthSeriesMap[mIdx][pKey] || { amount: 0, pieces: 0 };
+            curS.amount = Math.round((curS.amount + amt) * 100) / 100;
+            curS.pieces = Math.round(curS.pieces + qty);
+            skuMonthSeriesMap[mIdx][pKey] = curS;
+          }
         }
-      });
+
+        if (pid) {
+          const prevS = skuTotalsMap.get(pid) || { id: pid, name: pname, amount: 0, pieces: 0, orderCount: 0 };
+          prevS.amount += amt;
+          prevS.pieces += qty;
+          prevS.orderCount += cnt;
+          skuTotalsMap.set(pid, prevS);
+        }
+      }
 
       const monthOrdersMap: Record<number, number> = {};
       (currMonthsOrders || []).forEach((m: any) => {
-        const fromStr = m.__range?.['date_order:month']?.from || '';
-        if (fromStr) {
-          const idx = parseInt(fromStr.split('-')[1], 10) - 1;
-          monthOrdersMap[idx] = m.date_order_count || m.__count || 0;
-        }
+        const idx = parseMonthIndexFromGroup(m, 'date_order:month');
+        if (idx >= 0) monthOrdersMap[idx] = m.date_order_count || m.__count || 0;
       });
 
       const prevMonthMap: Record<number, number> = {};
       (prevMonthsLines || []).forEach((m: any) => {
-        const fromStr = m.__range?.['create_date:month']?.from || '';
-        if (fromStr) {
-          const idx = parseInt(fromStr.split('-')[1], 10) - 1;
-          prevMonthMap[idx] = m.price_subtotal_incl || 0;
-        }
+        const idx = parseMonthIndexFromGroup(m, 'create_date:month');
+        if (idx >= 0) prevMonthMap[idx] = m.price_subtotal_incl || 0;
       });
 
       const lyMonthMap: Record<number, number> = {};
       (lyMonthsLines || []).forEach((m: any) => {
-        const fromStr = m.__range?.['create_date:month']?.from || '';
-        if (fromStr) {
-          const idx = parseInt(fromStr.split('-')[1], 10) - 1;
-          lyMonthMap[idx] = m.price_subtotal_incl || 0;
-        }
+        const idx = parseMonthIndexFromGroup(m, 'create_date:month');
+        if (idx >= 0) lyMonthMap[idx] = m.price_subtotal_incl || 0;
       });
 
       const dualAxisChart: ChartDataPoint[] = [];
       const comparisonSalesChart: { label: string; actual: number; anterior: number; anoPasado: number }[] = [];
+      const skuTimeSeries: SkuTimeSeriesPoint[] = [];
 
       for (let i = 0; i < 12; i++) {
         const sales = monthLinesMap[i]?.amount || 0;
@@ -642,30 +788,15 @@ export async function getSalesReport(
           anterior: Math.round(prevMonthMap[i] || 0),
           anoPasado: Math.round(lyMonthMap[i] || 0),
         });
+
+        skuTimeSeries.push({
+          label: MONTH_NAMES[i].slice(0, 3),
+          dateKey: key,
+          bySku: skuMonthSeriesMap[i] || {},
+        });
       }
 
-      // SKUs for this category
-      const skuItems: TopItem[] = (skuGroupedRes || [])
-        .filter((it: any) => (it.qty || 0) > 0 || (it.price_subtotal_incl || 0) > 0)
-        .map((item: any) => {
-          const amt = Number(item.price_subtotal_incl || 0);
-          const qty = Number(item.qty || 0);
-          return {
-            id: item.product_id ? item.product_id[0] : 0,
-            name: item.product_id ? item.product_id[1] : 'Desconocido',
-            category: canonicalCategory,
-            pieces: Math.round(qty),
-            amount: Math.round(amt * 100) / 100,
-            avgPrice: qty > 0 ? Math.round((amt / qty) * 100) / 100 : 0,
-            orderCount: item.product_id_count || 0,
-            sharePct: currTotalSales > 0 ? Math.round((amt / currTotalSales) * 1000) / 10 : 0,
-          };
-        });
-
-      const topProductsByAmount = [...skuItems].sort((a, b) => b.amount - a.amount);
-      const topProductsByPieces = [...skuItems].sort((a, b) => b.pieces - a.pieces);
-
-      // Clients for this category
+      // Clients + distinct clientCount per SKU
       const orderToPartner = new Map<number, { id: number; name: string }>();
       for (const o of currClientOrders || []) {
         if (o.partner_id && o.partner_id[0]) {
@@ -674,10 +805,14 @@ export async function getSalesReport(
       }
 
       const clientsMap = new Map<number, { id: number; name: string; pieces: number; amount: number; orderIds: Set<number> }>();
+      const skuClientSets = new Map<number, Set<number>>();
+
       for (const l of currCatLinesForClients || []) {
         const oid = Array.isArray(l.order_id) ? l.order_id[0] : 0;
+        const pid = Array.isArray(l.product_id) ? l.product_id[0] : 0;
         const partner = orderToPartner.get(oid);
         if (!partner) continue;
+
         const prev = clientsMap.get(partner.id) || {
           id: partner.id,
           name: partner.name,
@@ -689,7 +824,31 @@ export async function getSalesReport(
         prev.amount += Number(l.price_subtotal_incl || 0);
         prev.orderIds.add(oid);
         clientsMap.set(partner.id, prev);
+
+        if (pid) {
+          const cSet = skuClientSets.get(pid) || new Set<number>();
+          cSet.add(partner.id);
+          skuClientSets.set(pid, cSet);
+        }
       }
+
+      const skuItems: TopItem[] = Array.from(skuTotalsMap.values())
+        .filter(s => s.pieces > 0 || s.amount > 0)
+        .map(s =>
+          enrichSkuItem(
+            { ...s, clientCount: skuClientSets.get(s.id)?.size || 0 },
+            currTotalSales,
+            prevLookup.map,
+            lyLookup.map
+          )
+        );
+
+      const topProductsByAmount = parentCatReport
+        ? parentCatReport.topProducts.byAmount
+        : [...skuItems].sort((a, b) => b.amount - a.amount);
+      const topProductsByPieces = parentCatReport
+        ? parentCatReport.topProducts.byPieces
+        : [...skuItems].sort((a, b) => b.pieces - a.pieces);
 
       const clientArr = Array.from(clientsMap.values());
       const mapClient = (c: { id: number; name: string; pieces: number; amount: number; orderIds: Set<number> }): TopItem => ({
@@ -705,7 +864,10 @@ export async function getSalesReport(
         periodType: 'yearly',
         periodLabel,
         selectedCategory: canonicalCategory,
+        selectedProductId: activeProductId,
+        selectedProductName: activeProductName,
         availableCategories,
+        availableSkus: topProductsByAmount.map(s => ({ id: s.id, name: s.name })),
         currentRange: { start: formatDateStr(currStart), end: formatDateStr(currEnd) },
         previousRange: { start: formatDateStr(prevStart), end: formatDateStr(prevEnd) },
         lastYearRange: { start: formatDateStr(lastYearStart), end: formatDateStr(lastYearEnd) },
@@ -713,15 +875,16 @@ export async function getSalesReport(
           currTotalSales,
           currTotalPieces,
           Number(currOrderCount || 0),
-          prevTotalSales,
-          prevTotalPieces,
+          prevLookup.totalAmount,
+          prevLookup.totalPieces,
           Number(prevOrderCount || 0),
-          lastYearTotalSales,
-          lastYearTotalPieces,
+          lyLookup.totalAmount,
+          lyLookup.totalPieces,
           Number(lastYearOrderCount || 0)
         ),
         dualAxisChart,
         comparisonSalesChart,
+        skuTimeSeries: parentCatReport ? parentCatReport.skuTimeSeries : skuTimeSeries,
         categorySummary: { byAmount: [], byPieces: [] },
         topProducts: {
           byAmount: topProductsByAmount,
@@ -733,43 +896,62 @@ export async function getSalesReport(
         },
       };
     } else {
-      // Weekly or Monthly + Category Filter
+      // Weekly or Monthly + Category (and optional single SKU)
       const [
         currOrders,
-        prevLineAgg,
-        lastYearLineAgg,
+        prevSkuGrouped,
+        lySkuGrouped,
         prevOrderCount,
         lastYearOrderCount,
+      ] = await Promise.all([
+        executeKw('pos.order', 'search_read', [buildOrderDomain(currStart, currEnd, [['lines.product_id', 'in', scopeIds]])], {
+          fields: ['id', 'date_order', 'partner_id', 'config_id'],
+          limit: 3000,
+        }),
+        executeKw('pos.order.line', 'read_group', [
+          buildLineDomain(prevStart, prevEnd, scopeIds),
+          ['qty:sum', 'price_subtotal_incl:sum'],
+          ['product_id'],
+          0,
+          200,
+        ]),
+        executeKw('pos.order.line', 'read_group', [
+          buildLineDomain(lastYearStart, lastYearEnd, scopeIds),
+          ['qty:sum', 'price_subtotal_incl:sum'],
+          ['product_id'],
+          0,
+          200,
+        ]),
+        executeKw('pos.order', 'search_count', [buildOrderDomain(prevStart, prevEnd, [['lines.product_id', 'in', scopeIds]])]),
+        executeKw('pos.order', 'search_count', [buildOrderDomain(lastYearStart, lastYearEnd, [['lines.product_id', 'in', scopeIds]])]),
+      ]);
+
+      const currOrderIds = (currOrders || []).map((o: any) => o.id);
+
+      const [
+        currCatLines,
         prevDaysRes,
         lyDaysRes,
         availableCategories,
       ] = await Promise.all([
-        executeKw('pos.order', 'search_read', [buildOrderDomain(currStart, currEnd, [['lines.product_id', 'in', safeCatIds]])], {
-          fields: ['id', 'date_order', 'partner_id', 'config_id'],
-          limit: 3000,
-        }),
-        executeKw('pos.order.line', 'read_group', [buildLineDomain(prevStart, prevEnd, safeCatIds), ['qty:sum', 'price_subtotal_incl:sum'], []]),
-        executeKw('pos.order.line', 'read_group', [buildLineDomain(lastYearStart, lastYearEnd, safeCatIds), ['qty:sum', 'price_subtotal_incl:sum'], []]),
-        executeKw('pos.order', 'search_count', [buildOrderDomain(prevStart, prevEnd, [['lines.product_id', 'in', safeCatIds]])]),
-        executeKw('pos.order', 'search_count', [buildOrderDomain(lastYearStart, lastYearEnd, [['lines.product_id', 'in', safeCatIds]])]),
-        executeKw('pos.order.line', 'read_group', [buildLineDomain(prevStart, prevEnd, safeCatIds), ['price_subtotal_incl:sum'], ['create_date:day']]),
-        executeKw('pos.order.line', 'read_group', [buildLineDomain(lastYearStart, lastYearEnd, safeCatIds), ['price_subtotal_incl:sum'], ['create_date:day']]),
-        getAvailableCategoriesForPeriod(),
-      ]);
-
-      const currOrderIds = (currOrders || []).map((o: any) => o.id);
-      const currCatLines =
         currOrderIds.length > 0
-          ? await executeKw(
+          ? executeKw(
               'pos.order.line',
               'search_read',
-              [[['order_id', 'in', currOrderIds], ['product_id', 'in', safeCatIds]]],
+              [[['order_id', 'in', currOrderIds], ['product_id', 'in', scopeIds]]],
               {
                 fields: ['order_id', 'product_id', 'qty', 'price_subtotal_incl'],
                 limit: 15000,
               }
             )
-          : [];
+          : Promise.resolve([]),
+        executeKw('pos.order.line', 'read_group', [buildLineDomain(prevStart, prevEnd, scopeIds), ['price_subtotal_incl:sum'], ['create_date:day']]),
+        executeKw('pos.order.line', 'read_group', [buildLineDomain(lastYearStart, lastYearEnd, scopeIds), ['price_subtotal_incl:sum'], ['create_date:day']]),
+        parentCatReport ? Promise.resolve(parentCatReport.availableCategories) : getAvailableCategoriesForPeriod(),
+      ]);
+
+      const prevLookup = buildSkuLookup(prevSkuGrouped || []);
+      const lyLookup = buildSkuLookup(lySkuGrouped || []);
 
       const orderMetaMap = new Map<number, { dateStr: string; partnerId: number; partnerName: string }>();
       for (const o of currOrders || []) {
@@ -780,8 +962,19 @@ export async function getSalesReport(
         });
       }
 
-      // Build chart intervals
-      const chartIntervals = new Map<string, { label: string; dateKey: string; totalSales: number; totalPieces: number; orderIds: Set<number> }>();
+      // Build chart intervals + per-SKU daily series
+      const chartIntervals = new Map<
+        string,
+        {
+          label: string;
+          dateKey: string;
+          totalSales: number;
+          totalPieces: number;
+          orderIds: Set<number>;
+          bySku: Record<string, { amount: number; pieces: number }>;
+        }
+      >();
+
       if (type === 'weekly') {
         for (let i = 0; i < 7; i++) {
           const d = new Date(currStart);
@@ -793,6 +986,7 @@ export async function getSalesReport(
             totalSales: 0,
             totalPieces: 0,
             orderIds: new Set<number>(),
+            bySku: {},
           });
         }
       } else {
@@ -806,6 +1000,7 @@ export async function getSalesReport(
             totalSales: 0,
             totalPieces: 0,
             orderIds: new Set<number>(),
+            bySku: {},
           });
         }
       }
@@ -813,7 +1008,7 @@ export async function getSalesReport(
       let currTotalSales = 0;
       let currTotalPieces = 0;
       const distinctOrderIds = new Set<number>();
-      const skuMap = new Map<number, { id: number; name: string; pieces: number; amount: number; orderIds: Set<number> }>();
+      const skuMap = new Map<number, { id: number; name: string; pieces: number; amount: number; orderIds: Set<number>; clientIds: Set<number> }>();
       const clientsMap = new Map<number, { id: number; name: string; pieces: number; amount: number; orderIds: Set<number> }>();
 
       for (const l of currCatLines || []) {
@@ -834,6 +1029,13 @@ export async function getSalesReport(
             bucket.totalSales += amt;
             bucket.totalPieces += qty;
             if (oid) bucket.orderIds.add(oid);
+            if (pid) {
+              const pKey = String(pid);
+              const curS = bucket.bySku[pKey] || { amount: 0, pieces: 0 };
+              curS.amount = Math.round((curS.amount + amt) * 100) / 100;
+              curS.pieces = Math.round(curS.pieces + qty);
+              bucket.bySku[pKey] = curS;
+            }
           }
 
           if (meta.partnerId) {
@@ -858,10 +1060,12 @@ export async function getSalesReport(
             pieces: 0,
             amount: 0,
             orderIds: new Set<number>(),
+            clientIds: new Set<number>(),
           };
           s.pieces += qty;
           s.amount += amt;
           if (oid) s.orderIds.add(oid);
+          if (meta?.partnerId) s.clientIds.add(meta.partnerId);
           skuMap.set(pid, s);
         }
       }
@@ -878,6 +1082,12 @@ export async function getSalesReport(
           ticketAvgPieces: count > 0 ? Math.round((it.totalPieces / count) * 10) / 10 : 0,
         };
       });
+
+      const skuTimeSeries: SkuTimeSeriesPoint[] = Array.from(chartIntervals.values()).map(it => ({
+        label: it.label,
+        dateKey: it.dateKey,
+        bySku: it.bySku,
+      }));
 
       // Comparison chart
       const comparisonSalesChart: { label: string; actual: number; anterior: number; anoPasado: number }[] = [];
@@ -953,22 +1163,30 @@ export async function getSalesReport(
         }
       }
 
-      // SKUs for this category
       const skuItems: TopItem[] = Array.from(skuMap.values())
         .filter(s => s.pieces > 0 || s.amount > 0)
-        .map(s => ({
-          id: s.id,
-          name: s.name,
-          category: canonicalCategory,
-          pieces: Math.round(s.pieces),
-          amount: Math.round(s.amount * 100) / 100,
-          avgPrice: s.pieces > 0 ? Math.round((s.amount / s.pieces) * 100) / 100 : 0,
-          orderCount: s.orderIds.size,
-          sharePct: currTotalSales > 0 ? Math.round((s.amount / currTotalSales) * 1000) / 10 : 0,
-        }));
+        .map(s =>
+          enrichSkuItem(
+            {
+              id: s.id,
+              name: s.name,
+              pieces: s.pieces,
+              amount: s.amount,
+              orderCount: s.orderIds.size,
+              clientCount: s.clientIds.size,
+            },
+            currTotalSales,
+            prevLookup.map,
+            lyLookup.map
+          )
+        );
 
-      const topProductsByAmount = [...skuItems].sort((a, b) => b.amount - a.amount);
-      const topProductsByPieces = [...skuItems].sort((a, b) => b.pieces - a.pieces);
+      const topProductsByAmount = parentCatReport
+        ? parentCatReport.topProducts.byAmount
+        : [...skuItems].sort((a, b) => b.amount - a.amount);
+      const topProductsByPieces = parentCatReport
+        ? parentCatReport.topProducts.byPieces
+        : [...skuItems].sort((a, b) => b.pieces - a.pieces);
 
       const clientsArr = Array.from(clientsMap.values());
       const mapClient = (c: { id: number; name: string; pieces: number; amount: number; orderIds: Set<number> }): TopItem => ({
@@ -980,16 +1198,14 @@ export async function getSalesReport(
         orderCount: c.orderIds.size,
       });
 
-      const prevTotalSales = prevLineAgg?.[0]?.price_subtotal_incl || 0;
-      const prevTotalPieces = prevLineAgg?.[0]?.qty || 0;
-      const lastYearTotalSales = lastYearLineAgg?.[0]?.price_subtotal_incl || 0;
-      const lastYearTotalPieces = lastYearLineAgg?.[0]?.qty || 0;
-
       response = {
         periodType: type,
         periodLabel,
         selectedCategory: canonicalCategory,
+        selectedProductId: activeProductId,
+        selectedProductName: activeProductName,
         availableCategories,
+        availableSkus: topProductsByAmount.map(s => ({ id: s.id, name: s.name })),
         currentRange: { start: formatDateStr(currStart), end: formatDateStr(currEnd) },
         previousRange: { start: formatDateStr(prevStart), end: formatDateStr(prevEnd) },
         lastYearRange: { start: formatDateStr(lastYearStart), end: formatDateStr(lastYearEnd) },
@@ -997,15 +1213,16 @@ export async function getSalesReport(
           currTotalSales,
           currTotalPieces,
           distinctOrderIds.size,
-          prevTotalSales,
-          prevTotalPieces,
+          prevLookup.totalAmount,
+          prevLookup.totalPieces,
           Number(prevOrderCount || 0),
-          lastYearTotalSales,
-          lastYearTotalPieces,
+          lyLookup.totalAmount,
+          lyLookup.totalPieces,
           Number(lastYearOrderCount || 0)
         ),
         dualAxisChart,
         comparisonSalesChart,
+        skuTimeSeries: parentCatReport ? parentCatReport.skuTimeSeries : skuTimeSeries,
         categorySummary: { byAmount: [], byPieces: [] },
         topProducts: {
           byAmount: topProductsByAmount,
@@ -1081,38 +1298,28 @@ export async function getSalesReport(
 
     const monthSalesMap: Record<number, { amount: number; count: number }> = {};
     (currMonthsOrders || []).forEach((m: any) => {
-      const fromStr = m.__range?.['date_order:month']?.from || '';
-      if (fromStr) {
-        const monthIdx = parseInt(fromStr.split('-')[1], 10) - 1;
+      const monthIdx = parseMonthIndexFromGroup(m, 'date_order:month');
+      if (monthIdx >= 0) {
         monthSalesMap[monthIdx] = { amount: m.amount_total || 0, count: m.date_order_count || m.__count || 0 };
       }
     });
 
     const monthPiecesMap: Record<number, number> = {};
     (currMonthsLines || []).forEach((m: any) => {
-      const fromStr = m.__range?.['create_date:month']?.from || '';
-      if (fromStr) {
-        const monthIdx = parseInt(fromStr.split('-')[1], 10) - 1;
-        monthPiecesMap[monthIdx] = m.qty || 0;
-      }
+      const monthIdx = parseMonthIndexFromGroup(m, 'create_date:month');
+      if (monthIdx >= 0) monthPiecesMap[monthIdx] = m.qty || 0;
     });
 
     const prevMonthSalesMap: Record<number, number> = {};
     (prevMonthsOrders || []).forEach((m: any) => {
-      const fromStr = m.__range?.['date_order:month']?.from || '';
-      if (fromStr) {
-        const monthIdx = parseInt(fromStr.split('-')[1], 10) - 1;
-        prevMonthSalesMap[monthIdx] = m.amount_total || 0;
-      }
+      const monthIdx = parseMonthIndexFromGroup(m, 'date_order:month');
+      if (monthIdx >= 0) prevMonthSalesMap[monthIdx] = m.amount_total || 0;
     });
 
     const lyMonthSalesMap: Record<number, number> = {};
     (lastYearMonthsOrders || []).forEach((m: any) => {
-      const fromStr = m.__range?.['date_order:month']?.from || '';
-      if (fromStr) {
-        const monthIdx = parseInt(fromStr.split('-')[1], 10) - 1;
-        lyMonthSalesMap[monthIdx] = m.amount_total || 0;
-      }
+      const monthIdx = parseMonthIndexFromGroup(m, 'date_order:month');
+      if (monthIdx >= 0) lyMonthSalesMap[monthIdx] = m.amount_total || 0;
     });
 
     for (let i = 0; i < 12; i++) {
@@ -1154,7 +1361,10 @@ export async function getSalesReport(
       periodType: 'yearly',
       periodLabel,
       selectedCategory: 'all',
+      selectedProductId: null,
+      selectedProductName: null,
       availableCategories: catBreakdown.availableCategories,
+      availableSkus: [],
       currentRange: { start: formatDateStr(currStart), end: formatDateStr(currEnd) },
       previousRange: { start: formatDateStr(prevStart), end: formatDateStr(prevEnd) },
       lastYearRange: { start: formatDateStr(lastYearStart), end: formatDateStr(lastYearEnd) },
@@ -1171,6 +1381,7 @@ export async function getSalesReport(
       ),
       dualAxisChart,
       comparisonSalesChart,
+      skuTimeSeries: [],
       categorySummary: {
         byAmount: catBreakdown.byAmount,
         byPieces: catBreakdown.byPieces,
@@ -1420,7 +1631,10 @@ export async function getSalesReport(
       periodType: type,
       periodLabel,
       selectedCategory: 'all',
+      selectedProductId: null,
+      selectedProductName: null,
       availableCategories: catBreakdown.availableCategories,
+      availableSkus: [],
       currentRange: { start: formatDateStr(currStart), end: formatDateStr(currEnd) },
       previousRange: { start: formatDateStr(prevStart), end: formatDateStr(prevEnd) },
       lastYearRange: { start: formatDateStr(lastYearStart), end: formatDateStr(lastYearEnd) },
@@ -1437,6 +1651,7 @@ export async function getSalesReport(
       ),
       dualAxisChart,
       comparisonSalesChart,
+      skuTimeSeries: [],
       categorySummary: {
         byAmount: catBreakdown.byAmount,
         byPieces: catBreakdown.byPieces,
