@@ -933,15 +933,17 @@ export default function SalesReportView({ state, role, user }: { state: AppState
         </div>
       </div>
 
-      {/* Desglose de Ventas por Ruta y Canal (POS + Venta Directa / Órdenes de Venta / Cotizaciones) */}
-      {!isOperator && report && (report.channelBreakdown && report.channelBreakdown.length > 0 || (report.openQuotations && report.openQuotations.count > 0)) && (
+      {/* Desglose de Ventas por Ruta y Canal (operadores ven únicamente su propia ruta) */}
+      {report && ((report.channelBreakdown && report.channelBreakdown.length > 0) || (!isOperator && report.openQuotations && report.openQuotations.count > 0)) && (
         <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-4">
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-4 border-b border-slate-100">
             <div>
               <h3 className="font-bold text-slate-900 text-lg flex items-center gap-2 flex-wrap">
                 <Truck className="w-5 h-5 text-blue-600" />
-                Desglose por Ruta y Canal de Venta
-                {selectedRoute !== 'all' && (
+                {isOperator
+                  ? `Desglose de Mi Ruta (${operatorRoute?.name || user?.username || 'Mi Ruta'})`
+                  : 'Desglose por Ruta y Canal de Venta'}
+                {!isOperator && selectedRoute !== 'all' && (
                   <button
                     onClick={() => setSelectedRoute('all')}
                     className="ml-1 inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-xs font-semibold transition-colors"
@@ -952,7 +954,11 @@ export default function SalesReportView({ state, role, user }: { state: AppState
                 )}
               </h3>
               <p className="text-xs text-slate-500 mt-0.5">
-                {isCategoryFiltered
+                {isOperator
+                  ? isCategoryFiltered
+                    ? `Resumen de ${isSkuFiltered ? report.selectedProductName : selectedCategory} en tu ruta (ventas con cliente asignado vs sin cliente)`
+                    : 'Resumen de tu ruta: ventas totales, variación vs periodos anteriores y tickets con cliente asignado vs sin cliente'
+                  : isCategoryFiltered
                   ? `Distribución de ${isSkuFiltered ? report.selectedProductName : selectedCategory} por Ruta POS (Con/Sin cliente) y Ventas Directas / Órdenes de Venta`
                   : 'Ventas de Punto de Venta por Ruta (Con Cliente vs Sin Cliente) + Órdenes de Venta / Venta Directa + Facturación Directa'}
               </p>
@@ -962,26 +968,28 @@ export default function SalesReportView({ state, role, user }: { state: AppState
             {report.channelTotals && (
               <div className="flex flex-wrap items-center gap-2 text-xs">
                 <div className="px-3 py-1.5 rounded-xl bg-blue-50 border border-blue-200 text-blue-800 font-semibold">
-                  <span>POS Rutas: </span>
+                  <span>{isOperator ? 'Mi Ruta POS: ' : 'POS Rutas: '}</span>
                   <span className="font-extrabold">
                     {`$${report.channelTotals.posAmount.toLocaleString(undefined, { maximumFractionDigits: 0 })}`}
                   </span>
                   <span className="text-[10px] opacity-75 ml-1">{`(${report.channelTotals.posOrders})`}</span>
                 </div>
 
-                <div
-                  className={`px-3 py-1.5 rounded-xl border font-semibold ${
-                    report.channelTotals.nonPosAmount > 0
-                      ? 'bg-amber-50 border-amber-200 text-amber-800'
-                      : 'bg-slate-50 border-slate-200 text-slate-500'
-                  }`}
-                >
-                  <span>Otros Medios (OV / Directa): </span>
-                  <span className="font-extrabold">
-                    {`$${report.channelTotals.nonPosAmount.toLocaleString(undefined, { maximumFractionDigits: 0 })}`}
-                  </span>
-                  <span className="text-[10px] opacity-75 ml-1">{`(${report.channelTotals.nonPosOrders})`}</span>
-                </div>
+                {!isOperator && (
+                  <div
+                    className={`px-3 py-1.5 rounded-xl border font-semibold ${
+                      report.channelTotals.nonPosAmount > 0
+                        ? 'bg-amber-50 border-amber-200 text-amber-800'
+                        : 'bg-slate-50 border-slate-200 text-slate-500'
+                    }`}
+                  >
+                    <span>Otros Medios (OV / Directa): </span>
+                    <span className="font-extrabold">
+                      {`$${report.channelTotals.nonPosAmount.toLocaleString(undefined, { maximumFractionDigits: 0 })}`}
+                    </span>
+                    <span className="text-[10px] opacity-75 ml-1">{`(${report.channelTotals.nonPosOrders})`}</span>
+                  </div>
+                )}
 
                 {report.channelTotals.withoutClientOrders > 0 && (
                   <div
@@ -996,7 +1004,7 @@ export default function SalesReportView({ state, role, user }: { state: AppState
                   </div>
                 )}
 
-                {report.openQuotations && report.openQuotations.count > 0 && (
+                {!isOperator && report.openQuotations && report.openQuotations.count > 0 && (
                   <button
                     type="button"
                     onClick={() => setShowQuotations(prev => !prev)}
@@ -1013,7 +1021,7 @@ export default function SalesReportView({ state, role, user }: { state: AppState
           </div>
 
           {/* Expandable Open Quotations list (draft / sent) */}
-          {showQuotations && report.openQuotations && report.openQuotations.items.length > 0 && (
+          {!isOperator && showQuotations && report.openQuotations && report.openQuotations.items.length > 0 && (
             <div className="p-3.5 rounded-xl bg-purple-50/60 border border-purple-200 space-y-2">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold text-purple-900">
@@ -1045,7 +1053,7 @@ export default function SalesReportView({ state, role, user }: { state: AppState
               <table className="w-full text-xs">
                 <thead>
                   <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 uppercase tracking-wider text-[10px]">
-                    <th className="text-left px-3.5 py-2.5 font-bold">Ruta / Canal</th>
+                    <th className="text-left px-3.5 py-2.5 font-bold">{isOperator ? 'Ruta' : 'Ruta / Canal'}</th>
                     <th className="text-left px-3 py-2.5 font-bold">Tipo</th>
                     <th className="text-right px-3 py-2.5 font-bold">Venta Total ($)</th>
                     <th className="text-center px-3 py-2.5 font-bold">vs Ant. / Año</th>
@@ -1053,7 +1061,7 @@ export default function SalesReportView({ state, role, user }: { state: AppState
                     <th className="text-right px-3 py-2.5 font-bold">Ticket Prom.</th>
                     <th className="text-right px-3 py-2.5 font-bold">Con Cliente</th>
                     <th className="text-right px-3 py-2.5 font-bold">Sin Cliente</th>
-                    <th className="text-right px-3.5 py-2.5 font-bold">Filtro</th>
+                    {!isOperator && <th className="text-right px-3.5 py-2.5 font-bold">Filtro</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -1062,7 +1070,7 @@ export default function SalesReportView({ state, role, user }: { state: AppState
                       ch.channelType === 'pos_route' && ch.routeId
                         ? String(ch.routeId)
                         : ch.channelType;
-                    const isSelectedRow = selectedRoute === targetRouteValue;
+                    const isSelectedRow = !isOperator && selectedRoute === targetRouteValue;
 
                     const badgeCfg =
                       ch.channelType === 'pos_route'
@@ -1081,7 +1089,9 @@ export default function SalesReportView({ state, role, user }: { state: AppState
                           <div className="space-y-1 min-w-[160px]">
                             <div className="flex items-center justify-between gap-2">
                               <span className="font-bold text-slate-900">{ch.name}</span>
-                              <span className="text-[11px] font-bold text-indigo-600">{`${ch.sharePct}%`}</span>
+                              {!isOperator && (
+                                <span className="text-[11px] font-bold text-indigo-600">{`${ch.sharePct}%`}</span>
+                              )}
                             </div>
                             <div className="w-full bg-slate-200/70 h-1.5 rounded-full overflow-hidden">
                               <div
@@ -1149,19 +1159,21 @@ export default function SalesReportView({ state, role, user }: { state: AppState
                             <span className="text-slate-300 font-medium">$0</span>
                           )}
                         </td>
-                        <td className="px-3.5 py-3 text-right whitespace-nowrap">
-                          <button
-                            type="button"
-                            onClick={() => setSelectedRoute(isSelectedRow ? 'all' : targetRouteValue)}
-                            className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors ${
-                              isSelectedRow
-                                ? 'bg-blue-600 text-white border-blue-600 hover:bg-blue-700'
-                                : 'bg-white text-blue-700 border-blue-200 hover:bg-blue-50'
-                            }`}
-                          >
-                            {isSelectedRow ? 'Quitar' : 'Filtrar'}
-                          </button>
-                        </td>
+                        {!isOperator && (
+                          <td className="px-3.5 py-3 text-right whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => setSelectedRoute(isSelectedRow ? 'all' : targetRouteValue)}
+                              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors ${
+                                isSelectedRow
+                                  ? 'bg-blue-600 text-white border-blue-600 hover:bg-blue-700'
+                                  : 'bg-white text-blue-700 border-blue-200 hover:bg-blue-50'
+                              }`}
+                            >
+                              {isSelectedRow ? 'Quitar' : 'Filtrar'}
+                            </button>
+                          </td>
+                        )}
                       </tr>
                     );
                   })}

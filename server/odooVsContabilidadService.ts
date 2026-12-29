@@ -240,7 +240,9 @@ export async function getOdooVsContabilidadReport(
   semanaParam: string | number,
   yearParam?: number,
   fallbackRouteEmployees?: Record<string, string>,
-  forceRefresh = false
+  forceRefresh = false,
+  filterRouteId?: number,
+  filterRouteName?: string
 ): Promise<OdooVsContabilidadResponse> {
   const parsedWeek = typeof semanaParam === 'number'
     ? semanaParam
@@ -249,11 +251,63 @@ export async function getOdooVsContabilidadReport(
   const year = yearParam && Number.isFinite(yearParam) ? yearParam : new Date().getFullYear();
 
   const cacheKey = `${year}_W${semanaNum}`;
+  let fullReport: OdooVsContabilidadResponse | null = null;
   if (!forceRefresh) {
     const cached = reconciliationCache.get(cacheKey);
     if (cached && Date.now() - cached.timestamp < CACHE_TTL) {
-      return cached.data;
+      fullReport = cached.data;
     }
+  }
+
+  const applySingleRouteFilter = (base: OdooVsContabilidadResponse): OdooVsContabilidadResponse => {
+    const hasIdFilter = typeof filterRouteId === 'number' && Number.isFinite(filterRouteId) && filterRouteId > 0;
+    const normFilterName = filterRouteName ? normalizeText(filterRouteName) : '';
+    if (!hasIdFilter && !normFilterName) return base;
+
+    const matchedRoutes = base.routes.filter(r => {
+      if (hasIdFilter && r.routeId === filterRouteId) return true;
+      if (normFilterName && normalizeText(r.routeName) === normFilterName) return true;
+      return false;
+    });
+
+    const r = matchedRoutes[0];
+    return {
+      ...base,
+      routes: matchedRoutes,
+      extraOdooRoutes: [],
+      unmatchedContabEntries: [],
+      banorteTransfers: [],
+      totals: {
+        rutasOdooVentaTotal: r ? r.odooVentaTotal : 0,
+        rutasOdooEfectivo: r ? r.odooEfectivo : 0,
+        rutasOdooCredito: r ? r.odooCredito : 0,
+        rutasOdooTickets: r ? r.odooTickets : 0,
+        rutasContabEfectivo: r ? r.contabEfectivo : 0,
+        rutasDiffVsOdooEfectivo: r ? r.diffVsOdooEfectivo : 0,
+        rutasDiffVsOdooVenta: r ? r.diffVsOdooVenta : 0,
+        sobrantesTotales: r ? r.sobrantes : 0,
+        faltantesTotales: r ? r.faltantes : 0,
+        adelantosTotales: r ? r.adelantos : 0,
+        dieselTotales: r ? r.dieselGastos : 0,
+        extraOdooPosEfectivo: 0,
+        extraOdooPosVenta: 0,
+        odooSaleOrdersTotal: 0,
+        odooSaleOrdersCount: 0,
+        contabVentaDirectaEfectivo: 0,
+        contabVentaDirectaBanorte: 0,
+        diferenciaEnCalculoContab: 0,
+        totalOdooEfectivoGlobal: r ? r.odooEfectivo : 0,
+        totalOdooGlobal: r ? r.odooVentaTotal : 0,
+        totalContabVentasGlobal: r ? r.contabEfectivo : 0,
+        diffGlobal: r ? r.diffVsOdooEfectivo : 0,
+        diffCreditoVsBanorte: 0,
+        diffVentaDirecta: 0,
+      },
+    };
+  };
+
+  if (fullReport) {
+    return applySingleRouteFilter(fullReport);
   }
 
   const { start, end } = getExcelWeekRange(year, semanaNum);
@@ -681,5 +735,5 @@ export async function getOdooVsContabilidadReport(
   };
 
   reconciliationCache.set(cacheKey, { data: response, timestamp: Date.now() });
-  return response;
+  return applySingleRouteFilter(response);
 }

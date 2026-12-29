@@ -180,13 +180,21 @@ export default function CommissionsView({
   const [expandedCuadreRouteId, setExpandedCuadreRouteId] = useState<number | null>(null);
 
   const fetchCuadreOdooVsContabilidad = async (forceRefresh = false) => {
-    if (isOperator) return;
     setLoadingCuadre(true);
     setCuadreError("");
     try {
       const headers: Record<string, string> = {};
       if (token) headers["Authorization"] = "Bearer " + token;
       const qs = new URLSearchParams({ semana: selectedWeek });
+      if (isOperator && operatorRoute) {
+        qs.append("routeName", operatorRoute);
+        const matchedOpRoute = (state.routes || []).find(
+          (r) => String(r.name || "").trim().toLowerCase() === operatorRoute.trim().toLowerCase()
+        );
+        if (matchedOpRoute?.id) {
+          qs.append("routeId", String(matchedOpRoute.id));
+        }
+      }
       if (forceRefresh) qs.append("refresh", "1");
       const res = await apiFetch(`/api/commissions/odoo-vs-contabilidad?${qs.toString()}`, { headers });
       if (res.ok) {
@@ -2003,6 +2011,224 @@ export default function CommissionsView({
                     </div>
                   </div>
                 </div>
+
+                {/* CUADRE ODOO VS EFECTIVO (CONTABILIDAD) — SOLO ESTA RUTA (SIEMPRE VISIBLE, NO COLAPSABLE) */}
+                {(() => {
+                  const singleRouteRow = (cuadreData?.routes || []).find(
+                    (r: any) =>
+                      String(r.routeId) === String(activeRouteItem.routeId) ||
+                      String(r.routeName || '').trim().toLowerCase() === String(activeRouteItem.routeName || '').trim().toLowerCase()
+                  );
+                  if (!loadingCuadre && !cuadreError && !singleRouteRow) return null;
+
+                  return (
+                    <div className="bg-white border-2 border-indigo-200 rounded-2xl shadow-sm overflow-hidden print:hidden">
+                      <div className="px-5 py-4 bg-gradient-to-r from-indigo-50 via-white to-emerald-50/40 border-b border-indigo-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div>
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <Wallet className="w-5 h-5 text-indigo-600" />
+                            <h3 className="text-base font-black text-slate-900">
+                              {`Cuadre Odoo vs Efectivo (Contabilidad) — ${activeRouteItem.routeName}`}
+                            </h3>
+                            <span className="px-2.5 py-0.5 rounded-full bg-indigo-100 text-indigo-800 text-[11px] font-bold">
+                              {cuadreData?.semana || selectedWeek}
+                            </span>
+                            {cuadreData?.range?.label && (
+                              <span className="text-xs font-semibold text-slate-500">
+                                {`(${cuadreData.range.label})`}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs text-slate-500 mt-0.5">
+                            Comparativa de tus ventas y cobros en Odoo POS contra el efectivo entregado y capturado en Contabilidad día por día.
+                          </p>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => fetchCuadreOdooVsContabilidad(true)}
+                          disabled={loadingCuadre}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-sm transition-colors disabled:opacity-50 self-start sm:self-center shrink-0"
+                        >
+                          <RefreshCw className={`w-3.5 h-3.5 ${loadingCuadre ? 'animate-spin' : ''}`} />
+                          <span>{loadingCuadre ? 'Actualizando...' : 'Actualizar Cuadre'}</span>
+                        </button>
+                      </div>
+
+                      {cuadreError && (
+                        <div className="m-4 p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold flex items-center gap-2">
+                          <AlertCircle className="w-4 h-4 shrink-0" />
+                          <span>{cuadreError}</span>
+                        </div>
+                      )}
+
+                      {loadingCuadre && !singleRouteRow ? (
+                        <div className="p-6 text-center text-slate-500 text-xs font-semibold flex items-center justify-center gap-2">
+                          <RefreshCw className="w-4 h-4 animate-spin text-indigo-600" />
+                          <span>Cargando cuadre Odoo vs Contabilidad de tu ruta...</span>
+                        </div>
+                      ) : singleRouteRow ? (
+                        <div className="p-5 space-y-4">
+                          {/* 4 Tarjetas Resumen de la Ruta */}
+                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                              <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block">
+                                Odoo Venta Total
+                              </span>
+                              <div className="text-base font-black text-slate-900 font-mono mt-0.5">
+                                {formatMoney(singleRouteRow.odooVentaTotal)}
+                              </div>
+                              <span className="text-[11px] text-slate-500 block mt-0.5">
+                                {`${singleRouteRow.odooTickets} tickets · Crédito: ${formatMoney(singleRouteRow.odooCredito)}`}
+                              </span>
+                            </div>
+
+                            <div className="p-3 rounded-xl bg-sky-50/70 border border-sky-200">
+                              <span className="text-[10px] font-bold text-sky-700 uppercase tracking-wider block">
+                                Odoo Efectivo
+                              </span>
+                              <div className="text-base font-black text-sky-900 font-mono mt-0.5">
+                                {formatMoney(singleRouteRow.odooEfectivo)}
+                              </div>
+                              <span className="text-[11px] text-sky-700/80 block mt-0.5">
+                                Cobrado en efectivo en POS
+                              </span>
+                            </div>
+
+                            <div className="p-3 rounded-xl bg-emerald-50/70 border border-emerald-200">
+                              <span className="text-[10px] font-bold text-emerald-700 uppercase tracking-wider block">
+                                Contabilidad Efectivo
+                              </span>
+                              <div className="text-base font-black text-emerald-900 font-mono mt-0.5">
+                                {formatMoney(singleRouteRow.contabEfectivo)}
+                              </div>
+                              <span className="text-[11px] text-emerald-700/80 block mt-0.5">
+                                {`Sobr: +${formatMoney(singleRouteRow.sobrantes)} · Falt: -${formatMoney(singleRouteRow.faltantes)}`}
+                              </span>
+                            </div>
+
+                            <div
+                              className={`p-3 rounded-xl border ${
+                                Math.abs(singleRouteRow.diffVsOdooEfectivo) <= 100
+                                  ? 'bg-emerald-50 border-emerald-200'
+                                  : singleRouteRow.diffVsOdooEfectivo < 0
+                                  ? 'bg-rose-50 border-rose-200'
+                                  : 'bg-amber-50 border-amber-200'
+                              }`}
+                            >
+                              <span className="text-[10px] font-bold text-slate-600 uppercase tracking-wider block">
+                                Dif. Contab vs Efectivo Odoo
+                              </span>
+                              <div
+                                className={`text-base font-black font-mono mt-0.5 ${
+                                  Math.abs(singleRouteRow.diffVsOdooEfectivo) <= 100
+                                    ? 'text-emerald-700'
+                                    : singleRouteRow.diffVsOdooEfectivo < 0
+                                    ? 'text-rose-700'
+                                    : 'text-amber-800'
+                                }`}
+                              >
+                                {`${singleRouteRow.diffVsOdooEfectivo >= 0 ? '+' : ''}${formatMoney(singleRouteRow.diffVsOdooEfectivo)}`}
+                              </div>
+                              <span className="text-[11px] text-slate-600 block mt-0.5">
+                                {`Diesel ruta: ${formatMoney(singleRouteRow.dieselGastos)}`}
+                                {singleRouteRow.adelantos > 0 ? ` · Adelanto: ${formatMoney(singleRouteRow.adelantos)}` : ''}
+                              </span>
+                            </div>
+                          </div>
+
+                          {/* Tabla Diaria Lunes–Sábado SIEMPRE ABIERTA */}
+                          <div className="border border-slate-200 rounded-xl overflow-x-auto">
+                            <table className="w-full text-xs text-left border-collapse">
+                              <thead className="bg-slate-100 text-slate-700 font-bold uppercase tracking-wider text-[10px] border-b border-slate-200">
+                                <tr>
+                                  <th className="p-2.5">Día</th>
+                                  <th className="p-2.5 text-right">Odoo Venta</th>
+                                  <th className="p-2.5 text-right bg-sky-50/60 text-sky-900">Odoo Efectivo</th>
+                                  <th className="p-2.5 text-right text-amber-800">Odoo Crédito</th>
+                                  <th className="p-2.5 text-right bg-emerald-50/60 text-emerald-900">Contab. Efectivo</th>
+                                  <th className="p-2.5 text-right font-black">Dif. vs Efectivo</th>
+                                  <th className="p-2.5 text-right">Sobr. / Falt.</th>
+                                  <th className="p-2.5 text-right">Diesel</th>
+                                  <th className="p-2.5">Observaciones Contab.</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-slate-100">
+                                {(singleRouteRow.days || []).map((d: any) => (
+                                  <tr key={d.date} className="hover:bg-slate-50/80">
+                                    <td className="p-2.5 font-bold text-slate-800 whitespace-nowrap">
+                                      {d.dayLabel}
+                                      <span className="text-[10px] text-slate-400 font-normal ml-1">
+                                        {`(${d.odooTickets} tkt)`}
+                                      </span>
+                                    </td>
+                                    <td className="p-2.5 text-right font-mono text-slate-800 whitespace-nowrap">
+                                      {formatMoney(d.odooVentaTotal)}
+                                    </td>
+                                    <td className="p-2.5 text-right font-mono font-semibold text-sky-800 bg-sky-50/30 whitespace-nowrap">
+                                      {formatMoney(d.odooEfectivo)}
+                                    </td>
+                                    <td className="p-2.5 text-right font-mono text-amber-800 whitespace-nowrap">
+                                      {d.odooCredito > 0 ? formatMoney(d.odooCredito) : <span className="text-slate-300">$0.00</span>}
+                                    </td>
+                                    <td className="p-2.5 text-right font-mono font-black text-emerald-800 bg-emerald-50/30 whitespace-nowrap">
+                                      {formatMoney(d.contabEfectivo)}
+                                    </td>
+                                    <td
+                                      className={`p-2.5 text-right font-mono font-black whitespace-nowrap ${
+                                        Math.abs(d.diffVsOdooEfectivo) <= 50
+                                          ? 'text-emerald-700'
+                                          : d.diffVsOdooEfectivo < 0
+                                          ? 'text-rose-700'
+                                          : 'text-amber-800'
+                                      }`}
+                                    >
+                                      {`${d.diffVsOdooEfectivo >= 0 ? '+' : ''}${formatMoney(d.diffVsOdooEfectivo)}`}
+                                    </td>
+                                    <td className="p-2.5 text-right font-mono text-[11px] whitespace-nowrap">
+                                      {d.sobrantes > 0 && <span className="text-emerald-700 font-bold mr-1">{`+${formatMoney(d.sobrantes)}`}</span>}
+                                      {d.faltantes > 0 && <span className="text-rose-700 font-bold">{`-${formatMoney(d.faltantes)}`}</span>}
+                                      {d.sobrantes === 0 && d.faltantes === 0 && <span className="text-slate-300">—</span>}
+                                    </td>
+                                    <td className="p-2.5 text-right font-mono text-slate-600 whitespace-nowrap">
+                                      {d.dieselGastos > 0 ? formatMoney(d.dieselGastos) : <span className="text-slate-300">—</span>}
+                                    </td>
+                                    <td className="p-2.5 text-[11px] text-slate-500 max-w-[240px]">
+                                      {(d.notas || []).length > 0 ? d.notas.join(' · ') : '—'}
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                              <tfoot className="bg-slate-100/90 border-t-2 border-slate-300 font-black text-xs">
+                                <tr>
+                                  <td className="p-2.5 text-slate-900">{`Total ${singleRouteRow.routeName}`}</td>
+                                  <td className="p-2.5 text-right font-mono text-slate-900">{formatMoney(singleRouteRow.odooVentaTotal)}</td>
+                                  <td className="p-2.5 text-right font-mono text-sky-900">{formatMoney(singleRouteRow.odooEfectivo)}</td>
+                                  <td className="p-2.5 text-right font-mono text-amber-900">{formatMoney(singleRouteRow.odooCredito)}</td>
+                                  <td className="p-2.5 text-right font-mono text-emerald-900">{formatMoney(singleRouteRow.contabEfectivo)}</td>
+                                  <td
+                                    className={`p-2.5 text-right font-mono ${
+                                      singleRouteRow.diffVsOdooEfectivo < 0 ? 'text-rose-700' : 'text-emerald-800'
+                                    }`}
+                                  >
+                                    {`${singleRouteRow.diffVsOdooEfectivo >= 0 ? '+' : ''}${formatMoney(singleRouteRow.diffVsOdooEfectivo)}`}
+                                  </td>
+                                  <td className="p-2.5 text-right font-mono text-[11px]">
+                                    <span className="text-emerald-700">{`+${formatMoney(singleRouteRow.sobrantes)}`}</span>
+                                    {' / '}
+                                    <span className="text-rose-700">{`-${formatMoney(singleRouteRow.faltantes)}`}</span>
+                                  </td>
+                                  <td className="p-2.5 text-right font-mono text-slate-800">{formatMoney(singleRouteRow.dieselGastos)}</td>
+                                  <td className="p-2.5 text-[10px] font-semibold text-slate-500">{singleRouteRow.driverName}</td>
+                                </tr>
+                              </tfoot>
+                            </table>
+                          </div>
+                        </div>
+                      ) : null}
+                    </div>
+                  );
+                })()}
               </div>
             ) : (
               <div className="p-8 text-center text-slate-500">

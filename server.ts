@@ -2812,19 +2812,46 @@ async function startServer() {
     }
   });
 
+  // Helper para resolver la ruta asignada a un operador desde su usuario
+  const resolveOperatorRoute = (req: AuthRequest, curState: AppState): { id: number; name: string } | null => {
+    const uid = req.user?.uid || '';
+    const email = req.user?.email || '';
+    const localUser = (curState.users || []).find(
+      (u: any) =>
+        (u.username && u.username.toLowerCase() === uid.toLowerCase()) ||
+        (u.email && email && u.email.toLowerCase() === email.toLowerCase()) ||
+        (u.id && String(u.id) === uid)
+    );
+    const candidateName = (localUser?.username || '').trim().toLowerCase();
+    if (!candidateName) return null;
+    const matchedRoute = (curState.routes || []).find(
+      (r: any) => String(r.name || '').trim().toLowerCase() === candidateName
+    );
+    return matchedRoute ? { id: matchedRoute.id, name: matchedRoute.name } : null;
+  };
+
   app.get('/api/reports/sales', requireAuth, async (req: AuthRequest, res) => {
     try {
+      const role = await getUserRole(req.user!.uid);
+      const curState = loadState();
       const type = (req.query.type as 'weekly' | 'monthly' | 'yearly') || 'weekly';
       const date = (req.query.date as string) || undefined;
-      const routeId = req.query.routeId ? parseInt(req.query.routeId as string) : undefined;
+      let routeId = req.query.routeId ? parseInt(req.query.routeId as string) : undefined;
       const rawCategory = req.query.category ? String(req.query.category).trim() : undefined;
       const category = rawCategory && rawCategory.toLowerCase() !== 'all' ? rawCategory : undefined;
       const rawProductId = req.query.productId ? parseInt(req.query.productId as string, 10) : undefined;
       const productId = rawProductId && Number.isFinite(rawProductId) && rawProductId > 0 ? rawProductId : undefined;
       const rawChannel = req.query.channel ? String(req.query.channel).trim().toLowerCase() : 'all';
-      const channel = (['all', 'pos_only', 'sale_order', 'direct_invoice'].includes(rawChannel)
+      let channel = (['all', 'pos_only', 'sale_order', 'direct_invoice'].includes(rawChannel)
         ? rawChannel
         : 'all') as 'all' | 'pos_only' | 'sale_order' | 'direct_invoice';
+
+      // Operadores solo pueden ver su propia ruta POS (sin otros canales ni rutas)
+      if (role === 'operator') {
+        const opRoute = resolveOperatorRoute(req, curState);
+        if (opRoute) routeId = opRoute.id;
+        channel = 'pos_only';
+      }
 
       const report = await getSalesReport(type, date, routeId, category, productId, channel);
       res.json(report);
@@ -2839,16 +2866,34 @@ async function startServer() {
   app.get('/api/commissions/odoo-vs-contabilidad', requireAuth, async (req: AuthRequest, res) => {
     try {
       const role = await getUserRole(req.user!.uid);
-      if (role === 'operator') {
-        return res.status(403).json({ error: "No autorizado para ver cuadre general de contabilidad" });
-      }
+      const curState = loadState();
       const semana = String(req.query.semana || req.query.semanaId || 'Semana 52');
       const year = req.query.year ? parseInt(String(req.query.year), 10) : undefined;
       const forceRefresh = String(req.query.refresh || '') === '1' || String(req.query.refresh || '') === 'true';
 
-      const curState = loadState();
+      let filterRouteId = req.query.routeId ? parseInt(String(req.query.routeId), 10) : undefined;
+      let filterRouteName = req.query.routeName ? String(req.query.routeName).trim() : undefined;
+
+      // Si es operador, forzar estrictamente solo su propia ruta (nunca otras rutas ni datos globales)
+      if (role === 'operator') {
+        const opRoute = resolveOperatorRoute(req, curState);
+        if (opRoute) {
+          filterRouteId = opRoute.id;
+          filterRouteName = opRoute.name;
+        } else if (!filterRouteId && !filterRouteName) {
+          return res.status(403).json({ error: "No se pudo identificar la ruta asignada del operador" });
+        }
+      }
+
       const fallbackRouteEmployees = curState?.settings?.routeEmployees || {};
-      const report = await getOdooVsContabilidadReport(semana, year, fallbackRouteEmployees, forceRefresh);
+      const report = await getOdooVsContabilidadReport(
+        semana,
+        year,
+        fallbackRouteEmployees,
+        forceRefresh,
+        filterRouteId && Number.isFinite(filterRouteId) ? filterRouteId : undefined,
+        filterRouteName
+      );
       res.json(report);
     } catch (e: any) {
       console.error("[odoo-vs-contabilidad] Error:", e);
