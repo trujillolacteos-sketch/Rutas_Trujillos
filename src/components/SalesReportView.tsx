@@ -24,7 +24,12 @@ import {
   ArrowLeft,
   Box,
   Check,
-  GitCompareArrows
+  GitCompareArrows,
+  Truck,
+  FileText,
+  Receipt,
+  ChevronDown,
+  ChevronUp
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -79,11 +84,70 @@ interface SkuTimeSeriesPoint {
   bySku: Record<string, { amount: number; pieces: number }>;
 }
 
+interface ChannelBreakdownItem {
+  key: string;
+  channelType: 'pos_route' | 'sale_order' | 'direct_invoice';
+  routeId?: number;
+  name: string;
+  amount: number;
+  pieces: number;
+  orders: number;
+  ticketAvgAmount: number;
+  sharePct: number;
+  withClientOrders: number;
+  withClientAmount: number;
+  withoutClientOrders: number;
+  withoutClientAmount: number;
+  prevAmount?: number;
+  growthPrevPct?: number;
+  lastYearAmount?: number;
+  growthLastYearPct?: number;
+}
+
+interface ChannelTotals {
+  posAmount: number;
+  posOrders: number;
+  posPieces: number;
+  saleOrderAmount: number;
+  saleOrderOrders: number;
+  saleOrderPieces: number;
+  directInvoiceAmount: number;
+  directInvoiceOrders: number;
+  directInvoicePieces: number;
+  nonPosAmount: number;
+  nonPosOrders: number;
+  nonPosPieces: number;
+  grandTotalAmount: number;
+  grandTotalOrders: number;
+  grandTotalPieces: number;
+  withClientOrders: number;
+  withClientAmount: number;
+  withoutClientOrders: number;
+  withoutClientAmount: number;
+}
+
+interface OpenQuotationItem {
+  id: number;
+  name: string;
+  date: string;
+  partnerName: string;
+  amount: number;
+  state: string;
+}
+
+interface OpenQuotationsSummary {
+  count: number;
+  amount: number;
+  items: OpenQuotationItem[];
+}
+
 const COMPARE_COLORS = ['#2563eb', '#10b981', '#f59e0b', '#8b5cf6', '#ef4444'];
 
 interface SalesReportData {
   periodType: 'weekly' | 'monthly' | 'yearly';
   periodLabel: string;
+  selectedChannel?: 'all' | 'pos_only' | 'sale_order' | 'direct_invoice';
+  selectedRouteId?: number | null;
   selectedCategory: string;
   selectedProductId: number | null;
   selectedProductName: string | null;
@@ -151,6 +215,9 @@ interface SalesReportData {
     anoPasado: number;
   }[];
   skuTimeSeries: SkuTimeSeriesPoint[];
+  channelBreakdown?: ChannelBreakdownItem[];
+  channelTotals?: ChannelTotals;
+  openQuotations?: OpenQuotationsSummary;
   categorySummary: {
     byAmount: CategorySummaryItem[];
     byPieces: CategorySummaryItem[];
@@ -221,6 +288,7 @@ export default function SalesReportView({ state, role, user }: { state: AppState
   // Top rankings selectors
   const [topMetric, setTopMetric] = useState<'amount' | 'pieces'>('amount');
   const [topCategory, setTopCategory] = useState<'products' | 'clients'>('products');
+  const [showQuotations, setShowQuotations] = useState<boolean>(false);
 
   const fetchReport = async () => {
     setLoading(true);
@@ -236,8 +304,13 @@ export default function SalesReportView({ state, role, user }: { state: AppState
         type: periodType,
         date: targetDate,
       });
-      if (effectiveRouteId !== 'all') {
+      if (effectiveRouteId === 'all') {
+        params.append('channel', 'all');
+      } else if (effectiveRouteId === 'pos_only' || effectiveRouteId === 'sale_order' || effectiveRouteId === 'direct_invoice') {
+        params.append('channel', effectiveRouteId);
+      } else {
         params.append('routeId', effectiveRouteId);
+        params.append('channel', 'pos_only');
       }
       if (selectedCategory !== 'all') {
         params.append('category', selectedCategory);
@@ -516,28 +589,65 @@ export default function SalesReportView({ state, role, user }: { state: AppState
             Hoy
           </button>
 
-          {/* Route Filter */}
-          <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1">
-            <Filter className="w-3.5 h-3.5 text-slate-400" />
+          {/* Route / Channel Filter */}
+          <div
+            className={`flex items-center gap-1.5 rounded-xl px-2.5 py-1 border transition-colors ${
+              !isOperator && selectedRoute !== 'all'
+                ? 'bg-blue-50 border-blue-300 text-blue-800'
+                : 'bg-slate-50 border-slate-200 text-slate-700'
+            }`}
+          >
+            <Filter className={`w-3.5 h-3.5 shrink-0 ${!isOperator && selectedRoute !== 'all' ? 'text-blue-600' : 'text-slate-400'}`} />
             {isOperator ? (
               <span className="text-xs font-bold text-slate-700">
                 {operatorRoute?.name || user?.username || 'Mi Ruta'}
               </span>
             ) : (
-              <select
-                value={selectedRoute}
-                onChange={e => setSelectedRoute(e.target.value)}
-                className="bg-transparent text-xs font-medium text-slate-700 outline-none cursor-pointer"
-              >
-                <option value="all">Todas las Rutas</option>
-                {(state.routes || [])
-                  .filter(r => r.isAuthorized !== false)
-                  .map(r => (
-                    <option key={r.id} value={r.id}>
-                      {r.name}
-                    </option>
-                  ))}
-              </select>
+              <>
+                <select
+                  value={selectedRoute}
+                  onChange={e => setSelectedRoute(e.target.value)}
+                  className="bg-transparent text-xs font-semibold outline-none cursor-pointer max-w-[215px]"
+                  title="Filtrar por Ruta POS o por Otro Medio de Venta"
+                >
+                  <option value="all">Todos los Canales (POS + Otros)</option>
+                  <option value="pos_only">Solo Punto de Venta (Rutas)</option>
+                  <optgroup label="Rutas Punto de Venta">
+                    {(state.routes || [])
+                      .filter(r => r.isAuthorized !== false)
+                      .map(r => (
+                        <option key={r.id} value={String(r.id)}>
+                          {r.name}
+                        </option>
+                      ))}
+                    {(report?.channelBreakdown || [])
+                      .filter(
+                        ch =>
+                          ch.channelType === 'pos_route' &&
+                          ch.routeId &&
+                          !(state.routes || []).some(r => r.isAuthorized !== false && r.id === ch.routeId)
+                      )
+                      .map(ch => (
+                        <option key={`extra_${ch.routeId}`} value={String(ch.routeId)}>
+                          {`${ch.name} (POS)`}
+                        </option>
+                      ))}
+                  </optgroup>
+                  <optgroup label="Otros Medios (No POS)">
+                    <option value="sale_order">Órdenes de Venta / Venta Directa</option>
+                    <option value="direct_invoice">Facturación Directa (sin POS/OV)</option>
+                  </optgroup>
+                </select>
+                {selectedRoute !== 'all' && (
+                  <button
+                    onClick={() => setSelectedRoute('all')}
+                    title="Mostrar todos los canales y rutas"
+                    className="p-0.5 rounded-md hover:bg-blue-100 text-blue-600 transition-colors"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+              </>
             )}
           </div>
 
@@ -701,6 +811,11 @@ export default function SalesReportView({ state, role, user }: { state: AppState
             <h3 className="text-2xl font-extrabold text-slate-900 tracking-tight">
               {`$${report?.kpis.current.totalSales.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) || '0.00'}`}
             </h3>
+            {!isOperator && selectedRoute === 'all' && report?.channelTotals && report.channelTotals.nonPosAmount > 0 && (
+              <p className="text-[10px] font-medium text-slate-500 mt-1">
+                {`POS: $${report.channelTotals.posAmount.toLocaleString(undefined, { maximumFractionDigits: 0 })} · Otros: $${report.channelTotals.nonPosAmount.toLocaleString(undefined, { maximumFractionDigits: 0 })}`}
+              </p>
+            )}
           </div>
           <div className="mt-3 pt-3 border-t border-slate-100 space-y-1.5">
             <div className="flex items-center justify-between text-[11px]">
@@ -817,6 +932,245 @@ export default function SalesReportView({ state, role, user }: { state: AppState
           </div>
         </div>
       </div>
+
+      {/* Desglose de Ventas por Ruta y Canal (POS + Venta Directa / Órdenes de Venta / Cotizaciones) */}
+      {!isOperator && report && (report.channelBreakdown && report.channelBreakdown.length > 0 || (report.openQuotations && report.openQuotations.count > 0)) && (
+        <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-4">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-4 border-b border-slate-100">
+            <div>
+              <h3 className="font-bold text-slate-900 text-lg flex items-center gap-2 flex-wrap">
+                <Truck className="w-5 h-5 text-blue-600" />
+                Desglose por Ruta y Canal de Venta
+                {selectedRoute !== 'all' && (
+                  <button
+                    onClick={() => setSelectedRoute('all')}
+                    className="ml-1 inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-xs font-semibold transition-colors"
+                  >
+                    <ArrowLeft className="w-3 h-3" />
+                    Ver todos los canales
+                  </button>
+                )}
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                {isCategoryFiltered
+                  ? `Distribución de ${isSkuFiltered ? report.selectedProductName : selectedCategory} por Ruta POS (Con/Sin cliente) y Ventas Directas / Órdenes de Venta`
+                  : 'Ventas de Punto de Venta por Ruta (Con Cliente vs Sin Cliente) + Órdenes de Venta / Venta Directa + Facturación Directa'}
+              </p>
+            </div>
+
+            {/* Channel Totals Summary Pills */}
+            {report.channelTotals && (
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <div className="px-3 py-1.5 rounded-xl bg-blue-50 border border-blue-200 text-blue-800 font-semibold">
+                  <span>POS Rutas: </span>
+                  <span className="font-extrabold">
+                    {`$${report.channelTotals.posAmount.toLocaleString(undefined, { maximumFractionDigits: 0 })}`}
+                  </span>
+                  <span className="text-[10px] opacity-75 ml-1">{`(${report.channelTotals.posOrders})`}</span>
+                </div>
+
+                <div
+                  className={`px-3 py-1.5 rounded-xl border font-semibold ${
+                    report.channelTotals.nonPosAmount > 0
+                      ? 'bg-amber-50 border-amber-200 text-amber-800'
+                      : 'bg-slate-50 border-slate-200 text-slate-500'
+                  }`}
+                >
+                  <span>Otros Medios (OV / Directa): </span>
+                  <span className="font-extrabold">
+                    {`$${report.channelTotals.nonPosAmount.toLocaleString(undefined, { maximumFractionDigits: 0 })}`}
+                  </span>
+                  <span className="text-[10px] opacity-75 ml-1">{`(${report.channelTotals.nonPosOrders})`}</span>
+                </div>
+
+                {report.channelTotals.withoutClientOrders > 0 && (
+                  <div
+                    className="px-3 py-1.5 rounded-xl bg-orange-50 border border-orange-200 text-orange-800 font-semibold"
+                    title="Tickets POS vendidos sin asignar un cliente específico"
+                  >
+                    <span>Sin Cliente: </span>
+                    <span className="font-extrabold">
+                      {`$${report.channelTotals.withoutClientAmount.toLocaleString(undefined, { maximumFractionDigits: 0 })}`}
+                    </span>
+                    <span className="text-[10px] opacity-75 ml-1">{`(${report.channelTotals.withoutClientOrders} tkt)`}</span>
+                  </div>
+                )}
+
+                {report.openQuotations && report.openQuotations.count > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowQuotations(prev => !prev)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-purple-50 hover:bg-purple-100 border border-purple-200 text-purple-800 font-semibold transition-colors"
+                    title="Cotizaciones en borrador o enviadas (no sumadas a venta confirmada)"
+                  >
+                    <FileText className="w-3.5 h-3.5" />
+                    <span>{`Cotizaciones abiertas: ${report.openQuotations.count} ($${report.openQuotations.amount.toLocaleString(undefined, { maximumFractionDigits: 0 })})`}</span>
+                    {showQuotations ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Expandable Open Quotations list (draft / sent) */}
+          {showQuotations && report.openQuotations && report.openQuotations.items.length > 0 && (
+            <div className="p-3.5 rounded-xl bg-purple-50/60 border border-purple-200 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-purple-900">
+                  Cotizaciones abiertas (Borrador / Enviadas — informativas, no sumadas en Venta Total)
+                </span>
+                <span className="text-xs font-extrabold text-purple-800">
+                  {`Total cotizado: $${report.openQuotations.amount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+                </span>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2">
+                {report.openQuotations.items.map(q => (
+                  <div key={q.id} className="bg-white px-3 py-2 rounded-lg border border-purple-100 flex items-center justify-between text-xs gap-2">
+                    <div className="min-w-0">
+                      <p className="font-bold text-slate-800 truncate">{`${q.name} · ${q.partnerName}`}</p>
+                      <p className="text-[10px] text-slate-500">{`${q.date} · ${q.state}`}</p>
+                    </div>
+                    <span className="font-bold text-purple-700 shrink-0">
+                      {`$${q.amount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Route & Channel Breakdown Table */}
+          {report.channelBreakdown && report.channelBreakdown.length > 0 && (
+            <div className="overflow-x-auto rounded-xl border border-slate-200">
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 uppercase tracking-wider text-[10px]">
+                    <th className="text-left px-3.5 py-2.5 font-bold">Ruta / Canal</th>
+                    <th className="text-left px-3 py-2.5 font-bold">Tipo</th>
+                    <th className="text-right px-3 py-2.5 font-bold">Venta Total ($)</th>
+                    <th className="text-center px-3 py-2.5 font-bold">vs Ant. / Año</th>
+                    <th className="text-right px-3 py-2.5 font-bold">Tickets / Órd.</th>
+                    <th className="text-right px-3 py-2.5 font-bold">Ticket Prom.</th>
+                    <th className="text-right px-3 py-2.5 font-bold">Con Cliente</th>
+                    <th className="text-right px-3 py-2.5 font-bold">Sin Cliente</th>
+                    <th className="text-right px-3.5 py-2.5 font-bold">Filtro</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {report.channelBreakdown.map(ch => {
+                    const targetRouteValue =
+                      ch.channelType === 'pos_route' && ch.routeId
+                        ? String(ch.routeId)
+                        : ch.channelType;
+                    const isSelectedRow = selectedRoute === targetRouteValue;
+
+                    const badgeCfg =
+                      ch.channelType === 'pos_route'
+                        ? { label: 'POS Ruta', cls: 'bg-blue-50 text-blue-700 border-blue-200', icon: Truck }
+                        : ch.channelType === 'sale_order'
+                        ? { label: 'Venta Directa / OV', cls: 'bg-amber-50 text-amber-800 border-amber-200', icon: FileText }
+                        : { label: 'Fact. Directa', cls: 'bg-emerald-50 text-emerald-800 border-emerald-200', icon: Receipt };
+                    const BadgeIcon = badgeCfg.icon;
+
+                    return (
+                      <tr
+                        key={ch.key}
+                        className={isSelectedRow ? 'bg-blue-50/70' : 'hover:bg-slate-50/80 transition-colors'}
+                      >
+                        <td className="px-3.5 py-3">
+                          <div className="space-y-1 min-w-[160px]">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-bold text-slate-900">{ch.name}</span>
+                              <span className="text-[11px] font-bold text-indigo-600">{`${ch.sharePct}%`}</span>
+                            </div>
+                            <div className="w-full bg-slate-200/70 h-1.5 rounded-full overflow-hidden">
+                              <div
+                                className={`h-full rounded-full ${
+                                  ch.channelType === 'pos_route'
+                                    ? 'bg-blue-600'
+                                    : ch.channelType === 'sale_order'
+                                    ? 'bg-amber-500'
+                                    : 'bg-emerald-500'
+                                }`}
+                                style={{ width: `${Math.min(100, Math.max(2, ch.sharePct))}%` }}
+                              />
+                            </div>
+                          </div>
+                        </td>
+                        <td className="px-3 py-3 whitespace-nowrap">
+                          <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-bold ${badgeCfg.cls}`}>
+                            <BadgeIcon className="w-3 h-3" />
+                            {badgeCfg.label}
+                          </span>
+                        </td>
+                        <td className="px-3 py-3 text-right font-extrabold text-emerald-700 whitespace-nowrap">
+                          {`$${ch.amount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+                        </td>
+                        <td className="px-3 py-3 whitespace-nowrap">
+                          {typeof ch.growthPrevPct === 'number' || typeof ch.growthLastYearPct === 'number' ? (
+                            <div className="flex items-center justify-center gap-1">
+                              {typeof ch.growthPrevPct === 'number' && renderMiniPctBadge('Ant', ch.growthPrevPct)}
+                              {typeof ch.growthLastYearPct === 'number' && renderMiniPctBadge('Año', ch.growthLastYearPct)}
+                            </div>
+                          ) : (
+                            <span className="text-slate-400 text-[11px] block text-center">—</span>
+                          )}
+                        </td>
+                        <td className="px-3 py-3 text-right font-bold text-slate-800 whitespace-nowrap">
+                          {ch.orders.toLocaleString()}
+                          {ch.pieces > 0 && (
+                            <span className="block text-[10px] font-normal text-slate-400">
+                              {`${ch.pieces.toLocaleString()} pzas`}
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-3 py-3 text-right font-semibold text-slate-700 whitespace-nowrap">
+                          {`$${ch.ticketAvgAmount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+                        </td>
+                        <td className="px-3 py-3 text-right whitespace-nowrap">
+                          <span className="font-semibold text-slate-800">
+                            {`$${ch.withClientAmount.toLocaleString(undefined, { maximumFractionDigits: 0 })}`}
+                          </span>
+                          <span className="block text-[10px] text-slate-400">
+                            {`${ch.withClientOrders} tkt`}
+                          </span>
+                        </td>
+                        <td className="px-3 py-3 text-right whitespace-nowrap">
+                          {ch.withoutClientOrders > 0 ? (
+                            <span className="inline-block text-right">
+                              <span className="font-bold text-orange-700">
+                                {`$${ch.withoutClientAmount.toLocaleString(undefined, { maximumFractionDigits: 0 })}`}
+                              </span>
+                              <span className="block text-[10px] font-semibold text-orange-600">
+                                {`${ch.withoutClientOrders} sin cliente`}
+                              </span>
+                            </span>
+                          ) : (
+                            <span className="text-slate-300 font-medium">$0</span>
+                          )}
+                        </td>
+                        <td className="px-3.5 py-3 text-right whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedRoute(isSelectedRow ? 'all' : targetRouteValue)}
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors ${
+                              isSelectedRow
+                                ? 'bg-blue-600 text-white border-blue-600 hover:bg-blue-700'
+                                : 'bg-white text-blue-700 border-blue-200 hover:bg-blue-50'
+                            }`}
+                          >
+                            {isSelectedRow ? 'Quitar' : 'Filtrar'}
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Gráfica: Venta Total en Monto y Piezas */}
       <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm">

@@ -2820,8 +2820,12 @@ async function startServer() {
       const category = rawCategory && rawCategory.toLowerCase() !== 'all' ? rawCategory : undefined;
       const rawProductId = req.query.productId ? parseInt(req.query.productId as string, 10) : undefined;
       const productId = rawProductId && Number.isFinite(rawProductId) && rawProductId > 0 ? rawProductId : undefined;
+      const rawChannel = req.query.channel ? String(req.query.channel).trim().toLowerCase() : 'all';
+      const channel = (['all', 'pos_only', 'sale_order', 'direct_invoice'].includes(rawChannel)
+        ? rawChannel
+        : 'all') as 'all' | 'pos_only' | 'sale_order' | 'direct_invoice';
 
-      const report = await getSalesReport(type, date, routeId, category, productId);
+      const report = await getSalesReport(type, date, routeId, category, productId, channel);
       res.json(report);
     } catch (e: any) {
       console.error("Error generating sales report:", e);
