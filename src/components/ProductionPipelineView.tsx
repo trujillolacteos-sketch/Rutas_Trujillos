@@ -131,6 +131,8 @@ export default function ProductionPipelineView({
   const [baseOrigenDescremado, setBaseOrigenDescremado] = useState<string>('');
   const [baseRamaDescremado, setBaseRamaDescremado] = useState<'crema' | 'leche_descremada'>('leche_descremada');
   const [baseCantPadre, setBaseCantPadre] = useState('');
+  const [baseBotesCount, setBaseBotesCount] = useState<number>(1);
+  const [baseKgPorBote, setBaseKgPorBote] = useState<string>('80');
   const [baseTermoLotId, setBaseTermoLotId] = useState('');
   const [baseLitrosTermo, setBaseLitrosTermo] = useState('');
   const [baseLoteOrigenLeche, setBaseLoteOrigenLeche] = useState('');
@@ -1051,6 +1053,55 @@ export default function ProductionPipelineView({
     setActivePhase('base');
   };
 
+  const applyCremaBotesMix = (cremaKgOverride?: number) => {
+    const cremaKg = cremaKgOverride !== undefined ? cremaKgOverride : Number(baseCantPadre) || 0;
+    if (cremaKg <= 0) return;
+    const pctNatural =
+      baseCustomCremaPct ??
+      activeBaseRecipe?.defaultCremaNaturalPct ??
+      (baseRecipeId === 'crema_bolsa' ? 40 : baseRecipeId === 'crema_pedido' ? 70 : 80);
+    const safePct = Math.min(99, Math.max(5, Number(pctNatural) || 80));
+    const totalMezclaKg = cremaKg / (safePct / 100);
+    const sabinoKg = Math.max(0, totalMezclaKg - cremaKg);
+    const dioxidoKg = totalMezclaKg * 0.001; // 0.1% = 1 g/kg
+
+    setBaseCantidadObtenida(totalMezclaKg.toFixed(1));
+    setBaseInsumos((prev) => {
+      const findExisting = (kw: string) =>
+        prev.find((i) => normalizeStr(i.nombre).includes(kw));
+      const prevSab = findExisting('sabino');
+      const prevDiox = findExisting('dioxido');
+      const prevAgua = findExisting('agua');
+      const extras = prev.filter((i) => {
+        const n = normalizeStr(i.nombre);
+        return n && !n.includes('sabino') && !n.includes('dioxido') && !n.includes('agua') && !n.includes('sorbato');
+      });
+      const sugSab = getLotSuggestionsFor('Sabino')[0];
+      const sugDiox = getLotSuggestionsFor('Dióxido')[0];
+      return [
+        {
+          nombre: prevSab?.nombre || 'Sabino',
+          cantidad: sabinoKg > 0 ? sabinoKg.toFixed(2) : '',
+          loteOrigen: prevSab?.loteOrigen || sugSab?.loteOrigen || '',
+          origen: prevSab?.origen || sugSab?.proveedor || 'Proveedor grasa'
+        },
+        {
+          nombre: prevDiox?.nombre || 'Dióxido',
+          cantidad: dioxidoKg > 0 ? dioxidoKg.toFixed(3) : '',
+          loteOrigen: prevDiox?.loteOrigen || sugDiox?.loteOrigen || '',
+          origen: prevDiox?.origen || sugDiox?.proveedor || 'TASSA'
+        },
+        {
+          nombre: prevAgua?.nombre || 'Agua purificada',
+          cantidad: prevAgua?.cantidad || '',
+          loteOrigen: prevAgua?.loteOrigen || '',
+          origen: prevAgua?.origen || 'Planta / Filtro (opc.)'
+        },
+        ...extras
+      ];
+    });
+  };
+
   const jumpFromDescremadoToBase = (
     lot: any,
     rama: 'crema' | 'leche_descremada',
@@ -1068,7 +1119,9 @@ export default function ProductionPipelineView({
     }
     if (rama === 'crema') {
       const dispKg = Number(lot.saldoCremaNaturalKg) || 0;
-      const defaultKg = fam === 'crema' && dispKg > 0 ? Math.min(80, dispKg) : dispKg;
+      const kgBote = Number(baseKgPorBote) || 80;
+      const defaultKg = fam === 'crema' && dispKg > 0 ? Math.min(kgBote, dispKg) : dispKg;
+      setBaseBotesCount(1);
       setBaseCantPadre(defaultKg > 0 ? String(Number(defaultKg.toFixed(2))) : '');
     } else {
       setBaseCantPadre(String(lot.saldoLecheDescremadaLts || ''));
@@ -2005,29 +2058,77 @@ export default function ProductionPipelineView({
                       {baseRamaDescremado === 'crema' && baseFamilia === 'crema' && (() => {
                         const selLot = (pipeline?.descremadosAbiertos || []).find((d: any) => d.id === baseOrigenDescremado);
                         const disp = Number(selLot?.saldoCremaNaturalKg) || 0;
-                        if (disp <= 0) return null;
+                        const kgBote = Math.max(1, Number(baseKgPorBote) || 80);
+                        const updateBotes = (nextBotes: number, nextKgBote = kgBote) => {
+                          const clamped = Math.max(1, Math.min(30, nextBotes));
+                          setBaseBotesCount(clamped);
+                          const targetKg = disp > 0 ? Math.min(clamped * nextKgBote, disp) : clamped * nextKgBote;
+                          setBaseCantPadre(String(Number(targetKg.toFixed(2))));
+                        };
                         return (
-                          <div className="mt-1.5 flex flex-wrap gap-1">
-                            {[1, 2, 3].map((b) => {
-                              const kg = b * 80;
-                              if (kg > disp + 0.5) return null;
-                              return (
+                          <div className="mt-2 p-2 rounded-xl bg-amber-50 border border-amber-200 space-y-1.5">
+                            <div className="flex items-center justify-between gap-1 text-[10px] font-bold text-amber-900">
+                              <span>Baches / Botes (1 a 10+):</span>
+                              {disp > 0 && (
                                 <button
-                                  key={b}
                                   type="button"
-                                  onClick={() => setBaseCantPadre(String(kg))}
-                                  className="px-2 py-0.5 rounded-md bg-amber-100 hover:bg-amber-200 text-amber-900 text-[10px] font-bold border border-amber-300"
+                                  onClick={() => {
+                                    setBaseCantPadre(String(Number(disp.toFixed(2))));
+                                    setBaseBotesCount(Math.max(1, Math.round(disp / kgBote)));
+                                  }}
+                                  className="px-1.5 py-0.5 rounded bg-slate-200 hover:bg-slate-300 text-slate-800"
                                 >
-                                  {b} {b === 1 ? 'bote' : 'botes'} ({kg} kg)
+                                  Todo ({Number(disp.toFixed(1))} kg)
                                 </button>
-                              );
-                            })}
+                              )}
+                            </div>
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => updateBotes(baseBotesCount - 1)}
+                                className="w-6 h-6 rounded-lg bg-white border border-amber-300 hover:bg-amber-100 font-black text-amber-900 text-xs flex items-center justify-center"
+                              >
+                                −
+                              </button>
+                              <input
+                                type="number"
+                                min={1}
+                                max={30}
+                                value={baseBotesCount}
+                                onChange={(e) => updateBotes(Number(e.target.value) || 1)}
+                                className="w-11 px-1 py-0.5 text-center border border-amber-300 rounded-lg text-xs font-black bg-white"
+                                title="Número de botes / baches"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => updateBotes(baseBotesCount + 1)}
+                                className="w-6 h-6 rounded-lg bg-white border border-amber-300 hover:bg-amber-100 font-black text-amber-900 text-xs flex items-center justify-center"
+                              >
+                                +
+                              </button>
+                              <span className="text-[10px] font-bold text-amber-800">×</span>
+                              <input
+                                type="number"
+                                min={10}
+                                max={200}
+                                step="1"
+                                value={baseKgPorBote}
+                                onChange={(e) => {
+                                  setBaseKgPorBote(e.target.value);
+                                  const v = Number(e.target.value);
+                                  if (v > 0) updateBotes(baseBotesCount, v);
+                                }}
+                                className="w-12 px-1 py-0.5 text-center border border-amber-300 rounded-lg text-xs font-bold bg-white"
+                                title="Kg promedio por bote"
+                              />
+                              <span className="text-[10px] text-amber-800 font-semibold">kg</span>
+                            </div>
                             <button
                               type="button"
-                              onClick={() => setBaseCantPadre(String(Number(disp.toFixed(2))))}
-                              className="px-2 py-0.5 rounded-md bg-slate-200 hover:bg-slate-300 text-slate-800 text-[10px] font-bold"
+                              onClick={() => applyCremaBotesMix()}
+                              className="w-full py-1 px-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[10px] font-black transition-colors"
                             >
-                              Todo ({Number(disp.toFixed(1))} kg)
+                              Calcular mezcla ({activeBaseRecipe?.nombre || 'Crema'})
                             </button>
                           </div>
                         );
