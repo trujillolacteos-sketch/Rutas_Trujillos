@@ -147,6 +147,7 @@ import {
   fetchGoogleSheetContabilidad,
   getCajaChicaBalance
 } from './server/contabilidadService.ts';
+import { getOdooVsContabilidadReport } from './server/odooVsContabilidadService.ts';
 
 import {
   initRHOnStartup,
@@ -2834,6 +2835,26 @@ async function startServer() {
   });
 
 
+
+  app.get('/api/commissions/odoo-vs-contabilidad', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const role = await getUserRole(req.user!.uid);
+      if (role === 'operator') {
+        return res.status(403).json({ error: "No autorizado para ver cuadre general de contabilidad" });
+      }
+      const semana = String(req.query.semana || req.query.semanaId || 'Semana 52');
+      const year = req.query.year ? parseInt(String(req.query.year), 10) : undefined;
+      const forceRefresh = String(req.query.refresh || '') === '1' || String(req.query.refresh || '') === 'true';
+
+      const curState = loadState();
+      const fallbackRouteEmployees = curState?.settings?.routeEmployees || {};
+      const report = await getOdooVsContabilidadReport(semana, year, fallbackRouteEmployees, forceRefresh);
+      res.json(report);
+    } catch (e: any) {
+      console.error("[odoo-vs-contabilidad] Error:", e);
+      res.status(500).json({ error: e.message || "Error al generar cuadre Odoo vs Contabilidad" });
+    }
+  });
 
   app.post('/api/commissions/:id/toggle-type', requireAuth, async (req: AuthRequest, res) => {
     try {

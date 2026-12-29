@@ -173,6 +173,36 @@ export default function CommissionsView({
   // Tickets de Odoo colapsable
   const [showTicketsTable, setShowTicketsTable] = useState(false);
 
+  // Cuadre Odoo vs Efectivo Contabilidad (siempre visible, no colapsable)
+  const [cuadreData, setCuadreData] = useState<any | null>(null);
+  const [loadingCuadre, setLoadingCuadre] = useState(false);
+  const [cuadreError, setCuadreError] = useState("");
+  const [expandedCuadreRouteId, setExpandedCuadreRouteId] = useState<number | null>(null);
+
+  const fetchCuadreOdooVsContabilidad = async (forceRefresh = false) => {
+    if (isOperator) return;
+    setLoadingCuadre(true);
+    setCuadreError("");
+    try {
+      const headers: Record<string, string> = {};
+      if (token) headers["Authorization"] = "Bearer " + token;
+      const qs = new URLSearchParams({ semana: selectedWeek });
+      if (forceRefresh) qs.append("refresh", "1");
+      const res = await apiFetch(`/api/commissions/odoo-vs-contabilidad?${qs.toString()}`, { headers });
+      if (res.ok) {
+        const data = await res.json();
+        setCuadreData(data);
+      } else {
+        setCuadreError(`Error ${res.status} al cargar el cuadre Odoo vs Contabilidad`);
+      }
+    } catch (err: any) {
+      console.error("Error loading Odoo vs Contabilidad:", err);
+      setCuadreError(err?.message || "No se pudo conectar para cargar el cuadre");
+    } finally {
+      setLoadingCuadre(false);
+    }
+  };
+
   useEffect(() => {
     if (isOperator && operatorRoute) {
       setActiveTab(operatorRoute);
@@ -192,6 +222,7 @@ export default function CommissionsView({
   // Carga inicial
   useEffect(() => {
     fetchData();
+    fetchCuadreOdooVsContabilidad(false);
   }, [token, selectedWeek]);
 
   const fetchData = async () => {
@@ -258,6 +289,7 @@ export default function CommissionsView({
         headers,
       });
       await fetchData();
+      await fetchCuadreOdooVsContabilidad(true);
     } catch (e: any) {
       console.error(e);
       setErrorMsg(e.message);
@@ -324,6 +356,7 @@ export default function CommissionsView({
 
       if (res.ok) {
         await fetchData();
+      await fetchCuadreOdooVsContabilidad(true);
       } else {
         const errData = await res.json().catch(() => ({}));
         console.warn("Aviso al asignar chofer:", errData);
@@ -368,6 +401,7 @@ export default function CommissionsView({
       if (res.ok) {
         setSavedSuccessMsg("¡Choferes fijados permanentemente a las rutas!");
         await fetchData();
+      await fetchCuadreOdooVsContabilidad(true);
         setTimeout(() => setSavedSuccessMsg(""), 5000);
       } else {
         const errData = await res.json().catch(() => ({}));
@@ -418,6 +452,7 @@ export default function CommissionsView({
 
       if (res.ok) {
         await fetchData();
+      await fetchCuadreOdooVsContabilidad(true);
         setEditingRuta(null);
       } else {
         const data = await res.json();
@@ -1066,6 +1101,501 @@ export default function CommissionsView({
                   </tbody>
                 </table>
               </div>
+
+              {/* ===================================================================== */}
+              {/* NUEVA TABLA FIJA (NO COLAPSABLE): CUADRE ODOO VS EFECTIVO CONTABILIDAD */}
+              {/* ===================================================================== */}
+              {!isOperator && (
+                <div className="mt-6 bg-white border-2 border-indigo-200 rounded-2xl shadow-sm overflow-hidden print:hidden">
+                  {/* Header fijo */}
+                  <div className="px-5 py-4 bg-gradient-to-r from-indigo-50 via-white to-emerald-50/40 border-b border-indigo-100 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                    <div>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <Wallet className="w-5 h-5 text-indigo-600" />
+                        <h3 className="text-base font-black text-slate-900">
+                          Cuadre Odoo vs Efectivo (Contabilidad)
+                        </h3>
+                        <span className="px-2.5 py-0.5 rounded-full bg-indigo-100 text-indigo-800 text-[11px] font-bold">
+                          {cuadreData?.semana || selectedWeek}
+                        </span>
+                        {cuadreData?.range?.label && (
+                          <span className="text-xs font-semibold text-slate-500">
+                            {`(${cuadreData.range.label})`}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-slate-500 mt-0.5">
+                        Comparativa directa de ventas y cobros en Odoo POS contra el efectivo capturado en Contabilidad. Haz clic en cualquier ruta para revisar el detalle día por día (Lun–Sáb).
+                      </p>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => fetchCuadreOdooVsContabilidad(true)}
+                      disabled={loadingCuadre}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-sm transition-colors disabled:opacity-50 self-start lg:self-center shrink-0"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${loadingCuadre ? 'animate-spin' : ''}`} />
+                      <span>{loadingCuadre ? 'Actualizando...' : 'Actualizar Cuadre'}</span>
+                    </button>
+                  </div>
+
+                  {cuadreError && (
+                    <div className="m-4 p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold flex items-center gap-2">
+                      <AlertCircle className="w-4 h-4 shrink-0" />
+                      <span>{cuadreError}</span>
+                    </div>
+                  )}
+
+                  {loadingCuadre && !cuadreData ? (
+                    <div className="p-8 text-center text-slate-500 text-xs font-semibold flex items-center justify-center gap-2">
+                      <RefreshCw className="w-4 h-4 animate-spin text-indigo-600" />
+                      <span>Cruzando ventas de Odoo contra movimientos de Contabilidad...</span>
+                    </div>
+                  ) : cuadreData ? (
+                    <div className="p-5 space-y-5">
+                      {/* KPIs Resumen del Cuadre */}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                        <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+                          <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block">
+                            Odoo Efectivo (Rutas)
+                          </span>
+                          <div className="text-lg font-black text-slate-900 font-mono mt-0.5">
+                            {formatMoney(cuadreData.totals.rutasOdooEfectivo)}
+                          </div>
+                          <span className="text-[11px] text-slate-500 block mt-0.5">
+                            {`Venta total: ${formatMoney(cuadreData.totals.rutasOdooVentaTotal)} · Crédito: ${formatMoney(cuadreData.totals.rutasOdooCredito)}`}
+                          </span>
+                        </div>
+
+                        <div className="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200">
+                          <span className="text-[10px] font-bold text-emerald-700 uppercase tracking-wider block">
+                            Contabilidad Efectivo (Entrada · Ruta)
+                          </span>
+                          <div className="text-lg font-black text-emerald-900 font-mono mt-0.5">
+                            {formatMoney(cuadreData.totals.rutasContabEfectivo)}
+                          </div>
+                          <span className="text-[11px] text-emerald-700/80 block mt-0.5">
+                            {`Sobrantes: +${formatMoney(cuadreData.totals.sobrantesTotales)} · Faltantes: -${formatMoney(cuadreData.totals.faltantesTotales)}`}
+                          </span>
+                        </div>
+
+                        <div
+                          className={`p-3.5 rounded-xl border ${
+                            Math.abs(cuadreData.totals.rutasDiffVsOdooEfectivo) <= 100
+                              ? 'bg-emerald-50 border-emerald-200'
+                              : cuadreData.totals.rutasDiffVsOdooEfectivo < 0
+                              ? 'bg-rose-50 border-rose-200'
+                              : 'bg-amber-50 border-amber-200'
+                          }`}
+                        >
+                          <span className="text-[10px] font-bold text-slate-600 uppercase tracking-wider block">
+                            Dif. Contab vs Efectivo Odoo
+                          </span>
+                          <div
+                            className={`text-lg font-black font-mono mt-0.5 ${
+                              Math.abs(cuadreData.totals.rutasDiffVsOdooEfectivo) <= 100
+                                ? 'text-emerald-700'
+                                : cuadreData.totals.rutasDiffVsOdooEfectivo < 0
+                                ? 'text-rose-700'
+                                : 'text-amber-800'
+                            }`}
+                          >
+                            {`${cuadreData.totals.rutasDiffVsOdooEfectivo >= 0 ? '+' : ''}${formatMoney(cuadreData.totals.rutasDiffVsOdooEfectivo)}`}
+                          </div>
+                          <span className="text-[11px] text-slate-600 block mt-0.5">
+                            {`vs Venta Total Odoo: ${cuadreData.totals.rutasDiffVsOdooVenta >= 0 ? '+' : ''}${formatMoney(cuadreData.totals.rutasDiffVsOdooVenta)}`}
+                          </span>
+                        </div>
+
+                        <div className="p-3.5 rounded-xl bg-indigo-50/70 border border-indigo-200">
+                          <span className="text-[10px] font-bold text-indigo-700 uppercase tracking-wider block">
+                            Cuadre Global (POS + Banorte + Directa)
+                          </span>
+                          <div
+                            className={`text-lg font-black font-mono mt-0.5 ${
+                              Math.abs(cuadreData.totals.diffGlobal) <= 500
+                                ? 'text-emerald-700'
+                                : cuadreData.totals.diffGlobal < 0
+                                ? 'text-rose-700'
+                                : 'text-indigo-800'
+                            }`}
+                          >
+                            {`${cuadreData.totals.diffGlobal >= 0 ? '+' : ''}${formatMoney(cuadreData.totals.diffGlobal)}`}
+                          </div>
+                          <span className="text-[11px] text-indigo-800/80 block mt-0.5">
+                            {`Odoo: ${formatMoney(cuadreData.totals.totalOdooGlobal)} vs Contab: ${formatMoney(cuadreData.totals.totalContabVentasGlobal)}`}
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* Tabla principal por Ruta (siempre abierta) */}
+                      <div className="border border-slate-200 rounded-xl overflow-x-auto">
+                        <table className="w-full text-xs text-left border-collapse">
+                          <thead className="bg-slate-100 text-slate-700 font-bold uppercase tracking-wider text-[10px] border-b border-slate-200">
+                            <tr>
+                              <th className="p-3 min-w-[170px]">Ruta / Chofer</th>
+                              <th className="p-3 text-right">Odoo Venta Total</th>
+                              <th className="p-3 text-right bg-sky-50/60 text-sky-900">Odoo Efectivo</th>
+                              <th className="p-3 text-right text-amber-800">Odoo Crédito</th>
+                              <th className="p-3 text-right bg-emerald-50/60 text-emerald-900">Contab. Efectivo</th>
+                              <th className="p-3 text-right font-black">Dif. vs Efectivo Odoo</th>
+                              <th className="p-3 text-right">Dif. vs Venta Total</th>
+                              <th className="p-3 text-right">Sobr. / Falt. Contab.</th>
+                              <th className="p-3 text-right">Diesel (Gastos)</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {(cuadreData.routes || []).map((row: any) => {
+                              const isExpanded = expandedCuadreRouteId === row.routeId;
+                              const diffEfec = Number(row.diffVsOdooEfectivo || 0);
+                              const diffVenta = Number(row.diffVsOdooVenta || 0);
+
+                              const diffBadgeCls =
+                                Math.abs(diffEfec) <= 100
+                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                  : diffEfec < 0
+                                  ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                  : 'bg-amber-50 text-amber-800 border-amber-200';
+
+                              return (
+                                <React.Fragment key={row.routeId}>
+                                  <tr
+                                    onClick={() => setExpandedCuadreRouteId(isExpanded ? null : row.routeId)}
+                                    className={`cursor-pointer transition-colors ${
+                                      isExpanded ? 'bg-indigo-50/60' : 'hover:bg-slate-50/80'
+                                    }`}
+                                    title="Clic para ver o cerrar el desglose día por día (Lunes a Sábado)"
+                                  >
+                                    <td className="p-3">
+                                      <div className="flex items-center gap-2">
+                                        {isExpanded ? (
+                                          <ChevronUp className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                                        ) : (
+                                          <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                        )}
+                                        <div>
+                                          <div className="font-black text-slate-900 flex items-center gap-1.5">
+                                            <span>{row.routeName}</span>
+                                            <span className="text-[10px] font-semibold text-slate-400">
+                                              {`(${row.odooTickets} tkt)`}
+                                            </span>
+                                          </div>
+                                          <div className="text-[11px] font-semibold text-indigo-700">
+                                            {row.driverName}
+                                          </div>
+                                        </div>
+                                      </div>
+                                    </td>
+                                    <td className="p-3 text-right font-mono font-bold text-slate-900 whitespace-nowrap">
+                                      {formatMoney(row.odooVentaTotal)}
+                                    </td>
+                                    <td className="p-3 text-right font-mono font-bold text-sky-800 bg-sky-50/30 whitespace-nowrap">
+                                      {formatMoney(row.odooEfectivo)}
+                                    </td>
+                                    <td className="p-3 text-right font-mono font-semibold text-amber-800 whitespace-nowrap">
+                                      {row.odooCredito > 0 ? formatMoney(row.odooCredito) : <span className="text-slate-300">$0.00</span>}
+                                    </td>
+                                    <td className="p-3 text-right font-mono font-black text-emerald-800 bg-emerald-50/30 whitespace-nowrap">
+                                      {formatMoney(row.contabEfectivo)}
+                                    </td>
+                                    <td className="p-3 text-right whitespace-nowrap">
+                                      <span className={`inline-block px-2 py-0.5 rounded-lg border font-mono font-black text-xs ${diffBadgeCls}`}>
+                                        {`${diffEfec >= 0 ? '+' : ''}${formatMoney(diffEfec)}`}
+                                      </span>
+                                    </td>
+                                    <td
+                                      className={`p-3 text-right font-mono font-semibold whitespace-nowrap ${
+                                        diffVenta < -100 ? 'text-rose-600' : diffVenta > 100 ? 'text-amber-700' : 'text-emerald-700'
+                                      }`}
+                                    >
+                                      {`${diffVenta >= 0 ? '+' : ''}${formatMoney(diffVenta)}`}
+                                    </td>
+                                    <td className="p-3 text-right whitespace-nowrap">
+                                      <div className="font-mono text-[11px] space-y-0.5">
+                                        {row.sobrantes > 0 && (
+                                          <span className="block font-bold text-emerald-700">
+                                            {`+${formatMoney(row.sobrantes)}`}
+                                          </span>
+                                        )}
+                                        {row.faltantes > 0 && (
+                                          <span className="block font-bold text-rose-700">
+                                            {`-${formatMoney(row.faltantes)}`}
+                                          </span>
+                                        )}
+                                        {row.adelantos > 0 && (
+                                          <span className="block text-[10px] font-semibold text-indigo-700 bg-indigo-50 px-1.5 py-0.5 rounded">
+                                            {`Adelanto: ${formatMoney(row.adelantos)}`}
+                                          </span>
+                                        )}
+                                        {row.sobrantes === 0 && row.faltantes === 0 && row.adelantos === 0 && (
+                                          <span className="text-slate-300">—</span>
+                                        )}
+                                      </div>
+                                    </td>
+                                    <td className="p-3 text-right font-mono text-slate-700 whitespace-nowrap">
+                                      {row.dieselGastos > 0 ? formatMoney(row.dieselGastos) : <span className="text-slate-300">$0.00</span>}
+                                    </td>
+                                  </tr>
+
+                                  {/* Desglose Diario Lunes–Sábado al dar clic en la ruta */}
+                                  {isExpanded && (
+                                    <tr className="bg-slate-50/90">
+                                      <td colSpan={9} className="p-3">
+                                        <div className="bg-white rounded-xl border border-indigo-200 overflow-x-auto shadow-inner">
+                                          <div className="px-3 py-2 bg-indigo-50/70 border-b border-indigo-100 flex items-center justify-between text-[11px] font-bold text-indigo-900">
+                                            <span>{`Desglose Diario — ${row.routeName} (${row.driverName})`}</span>
+                                            <span className="text-indigo-600 font-semibold">Odoo vs Contabilidad día por día</span>
+                                          </div>
+                                          <table className="w-full text-[11px] text-left">
+                                            <thead className="bg-slate-50 text-slate-500 uppercase text-[10px] border-b border-slate-200">
+                                              <tr>
+                                                <th className="px-3 py-2">Día</th>
+                                                <th className="px-3 py-2 text-right">Odoo Venta</th>
+                                                <th className="px-3 py-2 text-right">Odoo Efectivo</th>
+                                                <th className="px-3 py-2 text-right">Odoo Crédito</th>
+                                                <th className="px-3 py-2 text-right">Contab. Efectivo</th>
+                                                <th className="px-3 py-2 text-right">Dif. Efectivo</th>
+                                                <th className="px-3 py-2 text-right">Sobr / Falt</th>
+                                                <th className="px-3 py-2 text-right">Diesel</th>
+                                                <th className="px-3 py-2">Notas Contab.</th>
+                                              </tr>
+                                            </thead>
+                                            <tbody className="divide-y divide-slate-100">
+                                              {(row.days || []).map((d: any) => (
+                                                <tr key={d.date} className="hover:bg-slate-50">
+                                                  <td className="px-3 py-2 font-bold text-slate-800 whitespace-nowrap">
+                                                    {d.dayLabel}
+                                                    <span className="text-[10px] text-slate-400 font-normal ml-1">
+                                                      {`(${d.odooTickets} tkt)`}
+                                                    </span>
+                                                  </td>
+                                                  <td className="px-3 py-2 text-right font-mono text-slate-700">{formatMoney(d.odooVentaTotal)}</td>
+                                                  <td className="px-3 py-2 text-right font-mono font-semibold text-sky-800">{formatMoney(d.odooEfectivo)}</td>
+                                                  <td className="px-3 py-2 text-right font-mono text-amber-800">
+                                                    {d.odooCredito > 0 ? formatMoney(d.odooCredito) : <span className="text-slate-300">$0</span>}
+                                                  </td>
+                                                  <td className="px-3 py-2 text-right font-mono font-bold text-emerald-800">{formatMoney(d.contabEfectivo)}</td>
+                                                  <td
+                                                    className={`px-3 py-2 text-right font-mono font-bold whitespace-nowrap ${
+                                                      Math.abs(d.diffVsOdooEfectivo) <= 50
+                                                        ? 'text-emerald-700'
+                                                        : d.diffVsOdooEfectivo < 0
+                                                        ? 'text-rose-700'
+                                                        : 'text-amber-700'
+                                                    }`}
+                                                  >
+                                                    {`${d.diffVsOdooEfectivo >= 0 ? '+' : ''}${formatMoney(d.diffVsOdooEfectivo)}`}
+                                                  </td>
+                                                  <td className="px-3 py-2 text-right font-mono whitespace-nowrap">
+                                                    {d.sobrantes > 0 && <span className="text-emerald-700 font-bold mr-1">{`+${formatMoney(d.sobrantes)}`}</span>}
+                                                    {d.faltantes > 0 && <span className="text-rose-700 font-bold">{`-${formatMoney(d.faltantes)}`}</span>}
+                                                    {d.sobrantes === 0 && d.faltantes === 0 && <span className="text-slate-300">—</span>}
+                                                  </td>
+                                                  <td className="px-3 py-2 text-right font-mono text-slate-600">
+                                                    {d.dieselGastos > 0 ? formatMoney(d.dieselGastos) : <span className="text-slate-300">—</span>}
+                                                  </td>
+                                                  <td className="px-3 py-2 text-[10px] text-slate-500 max-w-[240px]">
+                                                    {(d.notas || []).length > 0 ? d.notas.join(' · ') : '—'}
+                                                  </td>
+                                                </tr>
+                                              ))}
+                                            </tbody>
+                                          </table>
+                                        </div>
+                                      </td>
+                                    </tr>
+                                  )}
+                                </React.Fragment>
+                              );
+                            })}
+                          </tbody>
+                          <tfoot className="bg-slate-100/90 border-t-2 border-slate-300 font-black text-xs">
+                            <tr>
+                              <td className="p-3 text-slate-900">
+                                {`Subtotal Rutas (${cuadreData.totals.rutasOdooTickets} tkt)`}
+                              </td>
+                              <td className="p-3 text-right font-mono text-slate-900">
+                                {formatMoney(cuadreData.totals.rutasOdooVentaTotal)}
+                              </td>
+                              <td className="p-3 text-right font-mono text-sky-900">
+                                {formatMoney(cuadreData.totals.rutasOdooEfectivo)}
+                              </td>
+                              <td className="p-3 text-right font-mono text-amber-900">
+                                {formatMoney(cuadreData.totals.rutasOdooCredito)}
+                              </td>
+                              <td className="p-3 text-right font-mono text-emerald-900">
+                                {formatMoney(cuadreData.totals.rutasContabEfectivo)}
+                              </td>
+                              <td
+                                className={`p-3 text-right font-mono ${
+                                  cuadreData.totals.rutasDiffVsOdooEfectivo < 0 ? 'text-rose-700' : 'text-emerald-800'
+                                }`}
+                              >
+                                {`${cuadreData.totals.rutasDiffVsOdooEfectivo >= 0 ? '+' : ''}${formatMoney(cuadreData.totals.rutasDiffVsOdooEfectivo)}`}
+                              </td>
+                              <td className="p-3 text-right font-mono text-slate-700">
+                                {`${cuadreData.totals.rutasDiffVsOdooVenta >= 0 ? '+' : ''}${formatMoney(cuadreData.totals.rutasDiffVsOdooVenta)}`}
+                              </td>
+                              <td className="p-3 text-right font-mono text-[11px]">
+                                <span className="text-emerald-700">{`+${formatMoney(cuadreData.totals.sobrantesTotales)}`}</span>
+                                {' / '}
+                                <span className="text-rose-700">{`-${formatMoney(cuadreData.totals.faltantesTotales)}`}</span>
+                              </td>
+                              <td className="p-3 text-right font-mono text-slate-800">
+                                {formatMoney(cuadreData.totals.dieselTotales)}
+                              </td>
+                            </tr>
+                          </tfoot>
+                        </table>
+                      </div>
+
+                      {/* Cuadre Global Semanal (Banorte + Venta Directa + Extras) */}
+                      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+                        <div className="lg:col-span-7 border border-slate-200 rounded-xl overflow-hidden">
+                          <div className="px-3.5 py-2 bg-slate-50 border-b border-slate-200 text-[11px] font-black text-slate-800 uppercase tracking-wider">
+                            Cuadre Global Semanal (Incluyendo Banorte y Venta Directa)
+                          </div>
+                          <table className="w-full text-xs">
+                            <thead className="bg-slate-50/50 text-[10px] text-slate-500 uppercase border-b border-slate-100">
+                              <tr>
+                                <th className="px-3.5 py-2 text-left">Concepto</th>
+                                <th className="px-3 py-2 text-right">Odoo</th>
+                                <th className="px-3 py-2 text-right">Contabilidad</th>
+                                <th className="px-3.5 py-2 text-right">Diferencia</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100">
+                              <tr>
+                                <td className="px-3.5 py-2 font-semibold text-slate-800">
+                                  Rutas POS Efectivo
+                                  {cuadreData.totals.extraOdooPosEfectivo > 0 && (
+                                    <span className="text-[10px] text-slate-400 ml-1">
+                                      {`(incl. ${formatMoney(cuadreData.totals.extraOdooPosEfectivo)} otras cajas)`}
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="px-3 py-2 text-right font-mono font-bold text-slate-800">
+                                  {formatMoney(cuadreData.totals.totalOdooEfectivoGlobal)}
+                                </td>
+                                <td className="px-3 py-2 text-right font-mono font-bold text-emerald-800">
+                                  {formatMoney(cuadreData.totals.rutasContabEfectivo)}
+                                </td>
+                                <td
+                                  className={`px-3.5 py-2 text-right font-mono font-bold ${
+                                    (cuadreData.totals.rutasContabEfectivo - cuadreData.totals.totalOdooEfectivoGlobal) < 0
+                                      ? 'text-rose-700'
+                                      : 'text-emerald-700'
+                                  }`}
+                                >
+                                  {`${(cuadreData.totals.rutasContabEfectivo - cuadreData.totals.totalOdooEfectivoGlobal) >= 0 ? '+' : ''}${formatMoney(cuadreData.totals.rutasContabEfectivo - cuadreData.totals.totalOdooEfectivoGlobal)}`}
+                                </td>
+                              </tr>
+                              <tr>
+                                <td className="px-3.5 py-2 font-semibold text-slate-800">
+                                  Crédito POS vs Transferencias Banorte
+                                </td>
+                                <td className="px-3 py-2 text-right font-mono font-bold text-amber-800">
+                                  {formatMoney(cuadreData.totals.rutasOdooCredito)}
+                                </td>
+                                <td className="px-3 py-2 text-right font-mono font-bold text-indigo-800">
+                                  {formatMoney(cuadreData.totals.contabVentaDirectaBanorte)}
+                                </td>
+                                <td className="px-3.5 py-2 text-right font-mono font-bold text-slate-700">
+                                  {`${cuadreData.totals.diffCreditoVsBanorte >= 0 ? '+' : ''}${formatMoney(cuadreData.totals.diffCreditoVsBanorte)}`}
+                                </td>
+                              </tr>
+                              <tr>
+                                <td className="px-3.5 py-2 font-semibold text-slate-800">
+                                  {`Órdenes de Venta (${cuadreData.totals.odooSaleOrdersCount}) vs Venta Directa Efectivo`}
+                                </td>
+                                <td className="px-3 py-2 text-right font-mono font-bold text-slate-800">
+                                  {formatMoney(cuadreData.totals.odooSaleOrdersTotal)}
+                                </td>
+                                <td className="px-3 py-2 text-right font-mono font-bold text-emerald-800">
+                                  {formatMoney(cuadreData.totals.contabVentaDirectaEfectivo)}
+                                </td>
+                                <td className="px-3.5 py-2 text-right font-mono font-bold text-slate-700">
+                                  {`${cuadreData.totals.diffVentaDirecta >= 0 ? '+' : ''}${formatMoney(cuadreData.totals.diffVentaDirecta)}`}
+                                </td>
+                              </tr>
+                              <tr className="bg-indigo-50/60 font-black">
+                                <td className="px-3.5 py-2.5 text-indigo-950">GRAN TOTAL SEMANA</td>
+                                <td className="px-3 py-2.5 text-right font-mono text-indigo-950">
+                                  {formatMoney(cuadreData.totals.totalOdooGlobal)}
+                                </td>
+                                <td className="px-3 py-2.5 text-right font-mono text-emerald-900">
+                                  {formatMoney(cuadreData.totals.totalContabVentasGlobal)}
+                                </td>
+                                <td
+                                  className={`px-3.5 py-2.5 text-right font-mono ${
+                                    cuadreData.totals.diffGlobal < 0 ? 'text-rose-700' : 'text-emerald-700'
+                                  }`}
+                                >
+                                  {`${cuadreData.totals.diffGlobal >= 0 ? '+' : ''}${formatMoney(cuadreData.totals.diffGlobal)}`}
+                                </td>
+                              </tr>
+                            </tbody>
+                          </table>
+                        </div>
+
+                        {/* Transferencias Banorte y Alertas de Conciliación */}
+                        <div className="lg:col-span-5 space-y-3">
+                          <div className="border border-slate-200 rounded-xl p-3.5 bg-slate-50/50">
+                            <div className="flex items-center justify-between mb-2">
+                              <span className="text-[11px] font-black text-slate-800 uppercase tracking-wider">
+                                Transferencias Banorte ({(cuadreData.banorteTransfers || []).length})
+                              </span>
+                              <span className="text-xs font-mono font-black text-indigo-700">
+                                {formatMoney(cuadreData.totals.contabVentaDirectaBanorte)}
+                              </span>
+                            </div>
+                            {(cuadreData.banorteTransfers || []).length > 0 ? (
+                              <div className="space-y-1.5 max-h-36 overflow-y-auto">
+                                {cuadreData.banorteTransfers.map((tr: any, idx: number) => (
+                                  <div key={idx} className="flex items-center justify-between text-xs bg-white px-2.5 py-1.5 rounded-lg border border-slate-100">
+                                    <div className="min-w-0 pr-2">
+                                      <span className="font-bold text-slate-800 truncate block">{tr.motivo}</span>
+                                      <span className="text-[10px] text-slate-400">{tr.fecha}</span>
+                                    </div>
+                                    <span className="font-mono font-bold text-indigo-700 shrink-0">
+                                      {formatMoney(tr.monto)}
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+                            ) : (
+                              <p className="text-xs text-slate-400">Sin transferencias Banorte registradas en esta semana.</p>
+                            )}
+                          </div>
+
+                          {(cuadreData.totals.diferenciaEnCalculoContab !== 0 || (cuadreData.unmatchedContabEntries || []).length > 0) && (
+                            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 space-y-1">
+                              {cuadreData.totals.diferenciaEnCalculoContab !== 0 && (
+                                <p className="font-bold">
+                                  {`⚠️ Diferencia en cálculo registrada en Contabilidad: ${formatMoney(cuadreData.totals.diferenciaEnCalculoContab)}`}
+                                </p>
+                              )}
+                              {(cuadreData.unmatchedContabEntries || []).length > 0 && (
+                                <div>
+                                  <p className="font-bold">
+                                    {`⚠️ ${cuadreData.unmatchedContabEntries.length} movimiento(s) en Contabilidad sin ruta identificada:`}
+                                  </p>
+                                  {cuadreData.unmatchedContabEntries.slice(0, 5).map((u: any, idx: number) => (
+                                    <p key={idx} className="text-[11px] font-mono">
+                                      {`• ${u.fecha} · ${u.cuentaMenor} · "${u.motivo}" = ${formatMoney(u.monto)}`}
+                                    </p>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  ) : null}
+                </div>
+              )}
             </div>
           ) : (
             /* VISTA 2: FORMATO INDIVIDUAL RECIBO RUTA (EL FORMATO EXACTO DE reciboruta.docx) */
