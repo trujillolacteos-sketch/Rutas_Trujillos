@@ -263,26 +263,32 @@ export const PIPELINE_FAMILIES: FamilyDefinition[] = [
     nombre: 'Crema',
     formatoCodigo: 'LT-PRO-02',
     fases: 3,
-    descripcion: 'Crema Natural y Crema Bolsa a partir de Crema Natural de Descremado (LT-PRO-01) o compra (LT-PRO-02).',
+    descripcion: 'Crema Bolsa (40/60), Crema Natural (80/20) y Crema Especial a partir de botes/baches (~80 kg) del Lote Crema Natural (Padre) de Descremado (LT-PRO-01). Sin sorbato; agua purificada opcional.',
     unidadBase: 'kg',
     requiereDescremadoOpcional: true,
     insumosSugeridos: [
       { nombre: 'Sabino', origenDefault: 'Proveedor grasa' },
       { nombre: 'Dióxido', origenDefault: 'TASSA' },
-      { nombre: 'Sorbato', origenDefault: 'TASSA' }
+      { nombre: 'Agua purificada', origenDefault: 'Planta / Filtro (opc.)' }
     ],
     subtipos: [
       {
+        id: 'crema_bolsa',
+        nombre: 'Crema Bolsa (40/60)',
+        configCategories: ['All / Crema', 'Crema bolsa'],
+        skuKeywords: ['crema bolsa']
+      },
+      {
         id: 'crema_natural',
-        nombre: 'Crema Natural',
+        nombre: 'Crema Natural (80/20)',
         configCategories: ['All / Crema', 'Crema Natural'],
         skuKeywords: ['crema natural']
       },
       {
-        id: 'crema_bolsa',
-        nombre: 'Crema Bolsa / Especial',
-        configCategories: ['All / Crema', 'Crema bolsa'],
-        skuKeywords: ['crema bolsa', 'crema especial']
+        id: 'crema_especial',
+        nombre: 'Crema Especial (Pedido)',
+        configCategories: ['All / Crema', 'Crema Natural', 'Crema bolsa'],
+        skuKeywords: ['crema especial', 'crema pedido']
       }
     ]
   },
@@ -573,7 +579,12 @@ function validateInsumosLoteOrigen(
     const cant = Number(ins.cantidad) || 0;
     const nombre = (ins.nombre || '').trim();
     if (!nombre || cant <= 0) continue;
+    const isAguaPurificada = nombre.toLowerCase().includes('agua purificada');
     if (!String(ins.loteOrigen || '').trim()) {
+      if (isAguaPurificada) {
+        ins.loteOrigen = 'FILTRO-PLANTA';
+        continue;
+      }
       return `Trazabilidad obligatoria: falta el "Lote de Origen" para el insumo "${nombre}".`;
     }
   }

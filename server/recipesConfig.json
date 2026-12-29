@@ -368,11 +368,12 @@
       "yieldMaxPer100": 103.0,
       "outputUnit": "kg",
       "defaultCremaNaturalPct": 80,
-      "notes": "Nombre comercial en Odoo: Crema Natural. Proporción oficial 80% Crema natural + 20% Sabino + Dióxido (0.1% = 1 g/kg; editable en parámetros).",
+      "notes": "Nombre comercial en Odoo: Crema Natural. Se prepara desde botes/baches de ~80 kg del Lote Crema Natural (Padre). Proporción oficial 80% Crema natural + 20% Sabino + Dióxido (0.1% = 1 g/kg). Sin sorbato; Agua purificada solo si queda muy gruesa.",
       "ingredients": [
         { "name": "Crema natural", "per100Base": 80, "unit": "kg", "required": true, "minPer100": 75, "maxPer100": 85 },
         { "name": "Sabino (grasa)", "aliases": ["Sabino"], "per100Base": 20, "unit": "kg", "required": true, "minPer100": 15, "maxPer100": 25 },
-        { "name": "Dioxido", "aliases": ["Dióxido"], "per100Base": 0.1, "unit": "kg", "required": true, "minPer100": 0.08, "maxPer100": 0.15, "notes": "1 g por kg (0.1%). Ajustable por Gerencia/Admin si se usa otra proporción." }
+        { "name": "Dioxido", "aliases": ["Dióxido"], "per100Base": 0.1, "unit": "kg", "required": true, "minPer100": 0.08, "maxPer100": 0.15, "notes": "1 g por kg (0.1%). Ajustable por Gerencia/Admin si se usa otra proporción." },
+        { "name": "Agua purificada", "aliases": ["Agua", "Agua Purificada"], "per100Base": 0, "unit": "lt", "required": false, "notes": "Opcional: usar solo cuando la crema natural queda muy gruesa." }
       ]
     },
     {
@@ -391,11 +392,12 @@
       "yieldMaxPer100": 103.0,
       "outputUnit": "kg",
       "defaultCremaNaturalPct": 40,
-      "notes": "Proporción oficial 40% Crema natural + 60% Sabino + Dióxido (0.1% = 1 g/kg).",
+      "notes": "Se prepara desde botes/baches de ~80 kg del Lote Crema Natural (Padre). Proporción oficial 40% Crema natural + 60% Sabino + Dióxido (0.1% = 1 g/kg). Sin sorbato; Agua purificada solo si queda muy gruesa.",
       "ingredients": [
         { "name": "Crema natural", "per100Base": 40, "unit": "kg", "required": true, "minPer100": 35, "maxPer100": 45 },
         { "name": "Sabino (grasa)", "aliases": ["Sabino"], "per100Base": 60, "unit": "kg", "required": true, "minPer100": 55, "maxPer100": 65 },
-        { "name": "Dioxido", "aliases": ["Dióxido"], "per100Base": 0.1, "unit": "kg", "required": true, "minPer100": 0.08, "maxPer100": 0.15, "notes": "1 g por kg (0.1%)." }
+        { "name": "Dioxido", "aliases": ["Dióxido"], "per100Base": 0.1, "unit": "kg", "required": true, "minPer100": 0.08, "maxPer100": 0.15, "notes": "1 g por kg (0.1%)." },
+        { "name": "Agua purificada", "aliases": ["Agua", "Agua Purificada"], "per100Base": 0, "unit": "lt", "required": false, "notes": "Opcional: usar solo cuando la crema natural queda muy gruesa." }
       ]
     },
     {
@@ -415,11 +417,12 @@
       "outputUnit": "kg",
       "supportsCustomCreamRatio": true,
       "defaultCremaNaturalPct": 70,
-      "notes": "Ajusta el % de Crema natural vs Sabino para cotizar al momento al cliente y obtener el desglose exacto para producción.",
+      "notes": "Crema Especial a pedido desde botes/baches de ~80 kg del Lote Crema Natural (Padre). Ajusta el % de Crema natural vs Sabino para cotizar al cliente. Sin sorbato; Agua purificada solo si queda muy gruesa.",
       "ingredients": [
         { "name": "Crema natural", "per100Base": 70, "unit": "kg", "required": true },
         { "name": "Sabino (grasa)", "aliases": ["Sabino"], "per100Base": 30, "unit": "kg", "required": true },
-        { "name": "Dioxido", "aliases": ["Dióxido"], "per100Base": 0.1, "unit": "kg", "required": true, "minPer100": 0.08, "maxPer100": 0.15, "notes": "1 g por kg (0.1%)." }
+        { "name": "Dioxido", "aliases": ["Dióxido"], "per100Base": 0.1, "unit": "kg", "required": true, "minPer100": 0.08, "maxPer100": 0.15, "notes": "1 g por kg (0.1%)." },
+        { "name": "Agua purificada", "aliases": ["Agua", "Agua Purificada"], "per100Base": 0, "unit": "lt", "required": false, "notes": "Opcional: usar solo cuando la crema natural queda muy gruesa." }
       ]
     },
     {

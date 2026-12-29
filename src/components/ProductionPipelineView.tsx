@@ -48,8 +48,8 @@ interface ProductionPipelineViewProps {
 const STANDARD_INSUMOS_LIST = [
   'Leche en polvo', 'Cuajo', 'Sal refinada', 'C. Calcio', 'Ácido Cítrico',
   'Sorbato', 'Benzoato', 'Citrato', 'Natamicina', 'Estabilizante',
-  'Núcleo', 'Grasa Vegetal', 'Inagel', 'Dióxido', 'P. Titanium',
-  'Sabor', 'Fáxil', 'Azucar', 'Cultivo', 'Mermelada', 'Chipotle',
+  'Núcleo', 'Grasa Vegetal', 'Sabino', 'Inagel', 'Dióxido', 'Agua purificada',
+  'P. Titanium', 'Sabor', 'Fáxil', 'Azucar', 'Cultivo', 'Mermelada', 'Chipotle',
   'Jalapeño', 'Habanero', 'Jamón', 'Cebolla', 'Colorante'
 ];
 
@@ -724,7 +724,9 @@ export default function ProductionPipelineView({
   const handleSaveBase = async (e: React.FormEvent) => {
     e.preventDefault();
     const insumosActivos = baseInsumos.filter((i) => i.nombre && Number(i.cantidad) > 0);
-    const missingLot = insumosActivos.find((i) => !i.loteOrigen.trim());
+    const missingLot = insumosActivos.find(
+      (i) => !i.loteOrigen.trim() && !i.nombre.toLowerCase().includes('agua purificada')
+    );
     if (missingLot) {
       setFeedback({
         type: 'error',
@@ -757,7 +759,9 @@ export default function ProductionPipelineView({
       const insumosClean = insumosActivos.map((i) => ({
         nombre: i.nombre,
         cantidad: Number(i.cantidad),
-        loteOrigen: i.loteOrigen.trim(),
+        loteOrigen:
+          i.loteOrigen.trim() ||
+          (i.nombre.toLowerCase().includes('agua purificada') ? 'FILTRO-PLANTA' : ''),
         origen: i.origen.trim() || undefined
       }));
       const notasFinal = baseAlertReason.trim()
@@ -829,7 +833,9 @@ export default function ProductionPipelineView({
       const insumosClean = insumosActivos.map((i) => ({
         nombre: i.nombre,
         cantidad: Number(i.cantidad),
-        loteOrigen: i.loteOrigen.trim(),
+        loteOrigen:
+          i.loteOrigen.trim() ||
+          (i.nombre.toLowerCase().includes('agua purificada') ? 'FILTRO-PLANTA' : ''),
         origen: i.origen.trim() || undefined
       }));
 
@@ -1045,14 +1051,28 @@ export default function ProductionPipelineView({
     setActivePhase('base');
   };
 
-  const jumpFromDescremadoToBase = (lot: any, rama: 'crema' | 'leche_descremada', targetFamily?: string) => {
+  const jumpFromDescremadoToBase = (
+    lot: any,
+    rama: 'crema' | 'leche_descremada',
+    targetFamily?: string,
+    targetRecipeId?: string
+  ) => {
     setBaseTermoLotId('');
     setBaseOrigenDescremado(lot.id);
     setBaseRamaDescremado(rama);
     const fam = targetFamily || (rama === 'crema' ? 'crema' : 'fundidos');
     setBaseFamilia(fam);
     applyFamilyRecipeTemplate(fam);
-    setBaseCantPadre(String(rama === 'crema' ? lot.saldoCremaNaturalKg || '' : lot.saldoLecheDescremadaLts || ''));
+    if (targetRecipeId) {
+      setBaseRecipeId(targetRecipeId);
+    }
+    if (rama === 'crema') {
+      const dispKg = Number(lot.saldoCremaNaturalKg) || 0;
+      const defaultKg = fam === 'crema' && dispKg > 0 ? Math.min(80, dispKg) : dispKg;
+      setBaseCantPadre(defaultKg > 0 ? String(Number(defaultKg.toFixed(2))) : '');
+    } else {
+      setBaseCantPadre(String(lot.saldoLecheDescremadaLts || ''));
+    }
     setActivePhase('base');
   };
 
@@ -1528,7 +1548,7 @@ export default function ProductionPipelineView({
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-bold text-sky-900 mb-1">Leche Descremada (L)</label>
+                    <label className="block text-xs font-bold text-sky-900 mb-1">Lote Leche Descremada (L)</label>
                     <input
                       type="number"
                       step="0.01"
@@ -1540,16 +1560,21 @@ export default function ProductionPipelineView({
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-bold text-amber-900 mb-1">Crema Natural (kg)</label>
+                    <label className="block text-xs font-bold text-amber-900 mb-1">Lote Crema Natural (Padre) · kg</label>
                     <input
                       type="number"
                       step="0.01"
                       required
                       value={descCremaKg}
                       onChange={(e) => setDescCremaKg(e.target.value)}
-                      placeholder="Ej. 135"
+                      placeholder="Ej. 240"
                       className="w-full px-3 py-2 border border-amber-200 rounded-xl text-sm font-bold bg-white"
                     />
+                    {Number(descCremaKg) > 0 && (
+                      <div className="mt-1 text-[10px] font-bold text-amber-800">
+                        ≈ {(Number(descCremaKg) / 80).toFixed(1)} botes / baches (~80 kg c/u)
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -1651,12 +1676,19 @@ export default function ProductionPipelineView({
                         )}
                         <div className="grid grid-cols-2 gap-2 text-xs">
                           <div className="bg-white p-2 rounded-xl border border-slate-100">
-                            <div className="text-[10px] text-slate-400 font-bold">Leche Descremada</div>
+                            <div className="text-[10px] text-slate-400 font-bold">Lote Leche Descremada</div>
                             <div className="font-black text-sky-700">{lot.saldoLecheDescremadaLts || 0} L</div>
                           </div>
                           <div className="bg-white p-2 rounded-xl border border-slate-100">
-                            <div className="text-[10px] text-slate-400 font-bold">Crema Natural</div>
-                            <div className="font-black text-amber-700">{lot.saldoCremaNaturalKg || 0} kg</div>
+                            <div className="text-[10px] text-slate-400 font-bold">Lote Crema Natural (Padre)</div>
+                            <div className="font-black text-amber-700">
+                              {lot.saldoCremaNaturalKg || 0} kg
+                              {(lot.saldoCremaNaturalKg || 0) > 0 && (
+                                <span className="ml-1 text-[10px] font-bold text-amber-600">
+                                  (≈ {((lot.saldoCremaNaturalKg || 0) / 80).toFixed(1)} botes)
+                                </span>
+                              )}
+                            </div>
                           </div>
                         </div>
                         <div className="flex flex-wrap gap-1.5">
@@ -1664,26 +1696,40 @@ export default function ProductionPipelineView({
                             <button
                               type="button"
                               onClick={() => jumpFromDescremadoToBase(lot, 'leche_descremada', 'fundidos')}
-                              className="flex-1 py-1.5 bg-orange-600 hover:bg-orange-700 text-white rounded-xl text-[11px] font-bold flex items-center justify-center gap-1"
+                              className="w-full py-1.5 bg-orange-600 hover:bg-orange-700 text-white rounded-xl text-[11px] font-bold flex items-center justify-center gap-1"
                             >
-                              A Fundidos (Mozz.) <ArrowRight className="w-3 h-3" />
+                              Leche Descremada → Fundidos (Mozz.) <ArrowRight className="w-3 h-3" />
                             </button>
                           )}
                           {(lot.saldoCremaNaturalKg || 0) > 0.5 && (
                             <>
                               <button
                                 type="button"
-                                onClick={() => jumpFromDescremadoToBase(lot, 'crema', 'crema')}
-                                className="flex-1 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-[11px] font-bold flex items-center justify-center gap-1"
+                                onClick={() => jumpFromDescremadoToBase(lot, 'crema', 'crema', 'crema_bolsa')}
+                                className="flex-1 min-w-[115px] py-1.5 px-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-[11px] font-bold flex items-center justify-center gap-1"
                               >
-                                A Crema <ArrowRight className="w-3 h-3" />
+                                Crema Bolsa (40/60) <ArrowRight className="w-3 h-3" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => jumpFromDescremadoToBase(lot, 'crema', 'crema', 'crema_natural')}
+                                className="flex-1 min-w-[115px] py-1.5 px-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-[11px] font-bold flex items-center justify-center gap-1"
+                              >
+                                Crema Natural (80/20) <ArrowRight className="w-3 h-3" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => jumpFromDescremadoToBase(lot, 'crema', 'crema', 'crema_pedido')}
+                                className="flex-1 min-w-[105px] py-1.5 px-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-[11px] font-bold flex items-center justify-center gap-1"
+                              >
+                                Crema Especial <ArrowRight className="w-3 h-3" />
                               </button>
                               <button
                                 type="button"
                                 onClick={() => jumpFromDescremadoToBase(lot, 'crema', 'mantequilla')}
-                                className="flex-1 py-1.5 bg-yellow-600 hover:bg-yellow-700 text-white rounded-xl text-[11px] font-bold flex items-center justify-center gap-1"
+                                className="flex-1 min-w-[100px] py-1.5 px-2 bg-yellow-600 hover:bg-yellow-700 text-white rounded-xl text-[11px] font-bold flex items-center justify-center gap-1"
                               >
-                                A Mantequilla <ArrowRight className="w-3 h-3" />
+                                Mantequilla <ArrowRight className="w-3 h-3" />
                               </button>
                             </>
                           )}
@@ -1825,7 +1871,13 @@ export default function ProductionPipelineView({
                           if (found) {
                             const rama = baseFamilia === 'crema' || baseFamilia === 'mantequilla' ? 'crema' : 'leche_descremada';
                             setBaseRamaDescremado(rama);
-                            setBaseCantPadre(String(rama === 'crema' ? found.saldoCremaNaturalKg : found.saldoLecheDescremadaLts));
+                            if (rama === 'crema') {
+                              const dispKg = Number(found.saldoCremaNaturalKg) || 0;
+                              const defaultKg = baseFamilia === 'crema' && dispKg > 0 ? Math.min(80, dispKg) : dispKg;
+                              setBaseCantPadre(defaultKg > 0 ? String(Number(defaultKg.toFixed(2))) : '');
+                            } else {
+                              setBaseCantPadre(String(found.saldoLecheDescremadaLts));
+                            }
                           }
                         }}
                         className="w-full px-3 py-2 border border-sky-300 rounded-xl text-xs bg-sky-50/40 font-semibold"
@@ -1833,7 +1885,7 @@ export default function ProductionPipelineView({
                         <option value="">-- Sin descremado (usar Termo o Leche directa) --</option>
                         {(pipeline?.descremadosAbiertos || []).map((d: any) => (
                           <option key={d.id} value={d.id}>
-                            {d.lote} ({d.rancho}) · Desc: {d.saldoLecheDescremadaLts}L | Crema: {d.saldoCremaNaturalKg}kg
+                            {d.lote} ({d.rancho}) · Leche Desc: {d.saldoLecheDescremadaLts}L | Crema Padre: {d.saldoCremaNaturalKg}kg
                           </option>
                         ))}
                       </select>
@@ -1938,7 +1990,9 @@ export default function ProductionPipelineView({
                   {baseOrigenDescremado ? (
                     <div>
                       <label className="block text-xs font-bold text-sky-900 mb-1">
-                        {baseRamaDescremado === 'crema' ? 'Crema usada (kg)' : 'Leche descremada (L)'}
+                        {baseRamaDescremado === 'crema'
+                          ? 'Crema Natural (Padre) usada (kg)'
+                          : 'Lote Leche Descremada (L)'}
                       </label>
                       <input
                         type="number"
@@ -1948,6 +2002,36 @@ export default function ProductionPipelineView({
                         onChange={(e) => setBaseCantPadre(e.target.value)}
                         className="w-full px-3 py-2 border border-sky-300 rounded-xl text-sm font-bold bg-white"
                       />
+                      {baseRamaDescremado === 'crema' && baseFamilia === 'crema' && (() => {
+                        const selLot = (pipeline?.descremadosAbiertos || []).find((d: any) => d.id === baseOrigenDescremado);
+                        const disp = Number(selLot?.saldoCremaNaturalKg) || 0;
+                        if (disp <= 0) return null;
+                        return (
+                          <div className="mt-1.5 flex flex-wrap gap-1">
+                            {[1, 2, 3].map((b) => {
+                              const kg = b * 80;
+                              if (kg > disp + 0.5) return null;
+                              return (
+                                <button
+                                  key={b}
+                                  type="button"
+                                  onClick={() => setBaseCantPadre(String(kg))}
+                                  className="px-2 py-0.5 rounded-md bg-amber-100 hover:bg-amber-200 text-amber-900 text-[10px] font-bold border border-amber-300"
+                                >
+                                  {b} {b === 1 ? 'bote' : 'botes'} ({kg} kg)
+                                </button>
+                              );
+                            })}
+                            <button
+                              type="button"
+                              onClick={() => setBaseCantPadre(String(Number(disp.toFixed(2))))}
+                              className="px-2 py-0.5 rounded-md bg-slate-200 hover:bg-slate-300 text-slate-800 text-[10px] font-bold"
+                            >
+                              Todo ({Number(disp.toFixed(1))} kg)
+                            </button>
+                          </div>
+                        );
+                      })()}
                     </div>
                   ) : baseTermoLotId ? (
                     <div>
@@ -2000,6 +2084,16 @@ export default function ProductionPipelineView({
                     />
                   </div>
                 </div>
+
+                {/* Nota operativa línea Crema (LT-PRO-02 Rev. 03) */}
+                {baseFamilia === 'crema' && (
+                  <div className="px-3.5 py-2.5 rounded-2xl bg-amber-50/80 border border-amber-200 text-[11px] text-amber-950 flex flex-wrap items-center gap-x-2 gap-y-1">
+                    <span className="font-black text-amber-900">Regla LT-PRO-02:</span>
+                    <span>
+                      Divide el <b>Lote Crema Natural (Padre)</b> por botes (~80 kg). <b>Sin sorbato</b> · <b>Agua purificada</b> es opcional (solo si queda muy gruesa) · <b>Etiqueta y empaques</b> se calculan automáticamente en el costo final de <b>Fase Empaque</b>.
+                    </span>
+                  </div>
+                )}
 
                 {/* Insumos de formulación CON LOTE DE ORIGEN OBLIGATORIO */}
                 <div className="space-y-2">

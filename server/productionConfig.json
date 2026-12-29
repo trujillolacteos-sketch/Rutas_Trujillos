@@ -765,7 +765,6 @@
       "unitCost": 88,
       "isIngredient": true,
       "applicableCategories": [
-        "Crema Natural",
         "All / Quesos / Asadero",
         "Jocoque",
         "All / Quesos / Mozzarella",
@@ -774,6 +773,17 @@
         "All/Pizzero"
       ],
       "provider": "TASSA"
+    },
+    {
+      "name": "Agua purificada",
+      "unitCost": 0,
+      "isIngredient": true,
+      "applicableCategories": [
+        "Crema Natural",
+        "Crema bolsa",
+        "All / Crema"
+      ],
+      "provider": "Planta / Filtro"
     },
     {
       "name": "tapa 185 gr",
