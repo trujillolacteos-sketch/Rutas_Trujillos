@@ -15,7 +15,11 @@
     "All / Quesos / Oaxaca",
     "All / Quesos / Panela",
     "All/Pizzero",
-    "All / Quesos / Ranchero"
+    "All / Quesos / Ranchero",
+    "Yogurt",
+    "All / Yogurt / Yogurt Litro",
+    "All / Yogurt / Yogurt medio",
+    "All / Yogurt / Yogurt trescientos"
   ],
   "ingredients": [
     {
@@ -504,7 +508,11 @@
       "unitCost": 0,
       "isIngredient": false,
       "applicableCategories": [
-        "Jocoque"
+        "Jocoque",
+        "Yogurt",
+        "All / Yogurt / Yogurt Litro",
+        "All / Yogurt / Yogurt medio",
+        "All / Yogurt / Yogurt trescientos"
       ],
       "provider": "Mermeladas"
     },
@@ -531,7 +539,11 @@
       "unitCost": 52.75,
       "isIngredient": false,
       "applicableCategories": [
-        "Jocoque"
+        "Jocoque",
+        "Yogurt",
+        "All / Yogurt / Yogurt Litro",
+        "All / Yogurt / Yogurt medio",
+        "All / Yogurt / Yogurt trescientos"
       ],
       "provider": "Mermeladas"
     },
@@ -549,7 +561,11 @@
       "unitCost": 56.75,
       "isIngredient": false,
       "applicableCategories": [
-        "Jocoque"
+        "Jocoque",
+        "Yogurt",
+        "All / Yogurt / Yogurt Litro",
+        "All / Yogurt / Yogurt medio",
+        "All / Yogurt / Yogurt trescientos"
       ],
       "provider": "Mermeladas"
     },
@@ -558,7 +574,11 @@
       "unitCost": 64.75,
       "isIngredient": false,
       "applicableCategories": [
-        "Jocoque"
+        "Jocoque",
+        "Yogurt",
+        "All / Yogurt / Yogurt Litro",
+        "All / Yogurt / Yogurt medio",
+        "All / Yogurt / Yogurt trescientos"
       ],
       "provider": "Mermeladas"
     },
@@ -594,7 +614,11 @@
       "unitCost": 49.25,
       "isIngredient": false,
       "applicableCategories": [
-        "Jocoque"
+        "Jocoque",
+        "Yogurt",
+        "All / Yogurt / Yogurt Litro",
+        "All / Yogurt / Yogurt medio",
+        "All / Yogurt / Yogurt trescientos"
       ],
       "provider": "Mermeladas"
     },
@@ -630,7 +654,11 @@
       "unitCost": 67.25,
       "isIngredient": false,
       "applicableCategories": [
-        "Jocoque"
+        "Jocoque",
+        "Yogurt",
+        "All / Yogurt / Yogurt Litro",
+        "All / Yogurt / Yogurt medio",
+        "All / Yogurt / Yogurt trescientos"
       ],
       "provider": "Mermeladas"
     },
@@ -648,7 +676,11 @@
       "unitCost": 74.75,
       "isIngredient": false,
       "applicableCategories": [
-        "Jocoque"
+        "Jocoque",
+        "Yogurt",
+        "All / Yogurt / Yogurt Litro",
+        "All / Yogurt / Yogurt medio",
+        "All / Yogurt / Yogurt trescientos"
       ],
       "provider": "Mermeladas"
     },
@@ -657,7 +689,11 @@
       "unitCost": 0,
       "isIngredient": false,
       "applicableCategories": [
-        "Jocoque"
+        "Jocoque",
+        "Yogurt",
+        "All / Yogurt / Yogurt Litro",
+        "All / Yogurt / Yogurt medio",
+        "All / Yogurt / Yogurt trescientos"
       ],
       "provider": "Mermeladas"
     },
@@ -666,7 +702,11 @@
       "unitCost": 60,
       "isIngredient": false,
       "applicableCategories": [
-        "Jocoque"
+        "Jocoque",
+        "Yogurt",
+        "All / Yogurt / Yogurt Litro",
+        "All / Yogurt / Yogurt medio",
+        "All / Yogurt / Yogurt trescientos"
       ],
       "provider": "Mermeladas"
     },
@@ -1104,6 +1144,366 @@
         "Jocoque"
       ],
       "provider": "Etiquetas"
+    },
+    {
+      "name": "Etiqueta Yogurt Cereales 1 Lt",
+      "unitCost": 1.98,
+      "isIngredient": false,
+      "applicableCategories": [
+        "All / Yogurt / Yogurt Litro",
+        "Yogurt"
+      ],
+      "provider": "Impulsora Dalso",
+      "measure": "85*150 mm",
+      "poRef": "P00229"
+    },
+    {
+      "name": "Etiqueta Yogurt Cereales 250 mL",
+      "unitCost": 1.59,
+      "isIngredient": false,
+      "applicableCategories": [
+        "All / Yogurt / Yogurt trescientos",
+        "Yogurt"
+      ],
+      "provider": "Impulsora Dalso",
+      "measure": "54*102 mm",
+      "poRef": "P00229"
+    },
+    {
+      "name": "Etiqueta Yogurt Cereales 500 mL",
+      "unitCost": 1.85,
+      "isIngredient": false,
+      "applicableCategories": [
+        "All / Yogurt / Yogurt medio",
+        "Yogurt"
+      ],
+      "provider": "Impulsora Dalso",
+      "measure": "62*108 mm",
+      "poRef": "P00229"
+    },
+    {
+      "name": "Etiqueta Yogurt Durazno 1 L",
+      "unitCost": 1.98,
+      "isIngredient": false,
+      "applicableCategories": [
+        "All / Yogurt / Yogurt Litro",
+        "Yogurt"
+      ],
+      "provider": "Impulsora Dalso",
+      "measure": "85*150 mm",
+      "poRef": "P00229"
+    },
+    {
+      "name": "Etiqueta Yogurt Durazno 250 mL",
+      "unitCost": 1.59,
+      "isIngredient": false,
+      "applicableCategories": [
+        "All / Yogurt / Yogurt trescientos",
+        "Yogurt"
+      ],
+      "provider": "Impulsora Dalso",
+      "measure": "54*102 mm",
+      "poRef": "P00229"
+    },
+    {
+      "name": "Etiqueta Yogurt Durazno 500 mL",
+      "unitCost": 1.85,
+      "isIngredient": false,
+      "applicableCategories": [
+        "All / Yogurt / Yogurt medio",
+        "Yogurt"
+      ],
+      "provider": "Impulsora Dalso",
+      "measure": "62*108 mm",
+      "poRef": "P00229"
+    },
+    {
+      "name": "Etiqueta Yogurt Fresa 1 L",
+      "unitCost": 1.98,
+      "isIngredient": false,
+      "applicableCategories": [
+        "All / Yogurt / Yogurt Litro",
+        "Yogurt"
+      ],
+      "provider": "Impulsora Dalso",
+      "measure": "85*150 mm",
+      "poRef": "P00229"
+    },
+    {
+      "name": "Etiqueta Yogurt Fresa 250 mL",
+      "unitCost": 1.59,
+      "isIngredient": false,
+      "applicableCategories": [
+        "All / Yogurt / Yogurt trescientos",
+        "Yogurt"
+      ],
+      "provider": "Impulsora Dalso",
+      "measure": "54*102 mm",
+      "poRef": "P00229"
+    },
+    {
+      "name": "Etiqueta Yogurt Fresa 500 mL",
+      "unitCost": 1.85,
+      "isIngredient": false,
+      "applicableCategories": [
+        "All / Yogurt / Yogurt medio",
+        "Yogurt"
+      ],
+      "provider": "Impulsora Dalso",
+      "measure": "62*108 mm",
+      "poRef": "P00229"
+    },
+    {
+      "name": "Etiqueta Yogurt Frutos Rojos 1 L",
+      "unitCost": 1.98,
+      "isIngredient": false,
+      "applicableCategories": [
+        "All / Yogurt / Yogurt Litro",
+        "Yogurt"
+      ],
+      "provider": "Impulsora Dalso",
+      "measure": "85*150 mm",
+      "poRef": "P00229"
+    },
+    {
+      "name": "Etiqueta Yogurt Frutos Rojos 250 mL",
+      "unitCost": 1.59,
+      "isIngredient": false,
+      "applicableCategories": [
+        "All / Yogurt / Yogurt trescientos",
+        "Yogurt"
+      ],
+      "provider": "Impulsora Dalso",
+      "measure": "54*102 mm",
+      "poRef": "P00229"
+    },
+    {
+      "name": "Etiqueta Yogurt Frutos Rojos 500 mL",
+      "unitCost": 1.85,
+      "isIngredient": false,
+      "applicableCategories": [
+        "All / Yogurt / Yogurt medio",
+        "Yogurt"
+      ],
+      "provider": "Impulsora Dalso",
+      "measure": "62*108 mm",
+      "poRef": "P00229"
+    },
+    {
+      "name": "Etiqueta Yogurt Mango 1 L",
+      "unitCost": 1.98,
+      "isIngredient": false,
+      "applicableCategories": [
+        "All / Yogurt / Yogurt Litro",
+        "Yogurt"
+      ],
+      "provider": "Impulsora Dalso",
+      "measure": "85*150 mm",
+      "poRef": "P00229"
+    },
+    {
+      "name": "Etiqueta Yogurt Mango 250 mL",
+      "unitCost": 1.59,
+      "isIngredient": false,
+      "applicableCategories": [
+        "All / Yogurt / Yogurt trescientos",
+        "Yogurt"
+      ],
+      "provider": "Impulsora Dalso",
+      "measure": "54*102 mm",
+      "poRef": "P00229"
+    },
+    {
+      "name": "Etiqueta Yogurt Mango 500 mL",
+      "unitCost": 1.85,
+      "isIngredient": false,
+      "applicableCategories": [
+        "All / Yogurt / Yogurt medio",
+        "Yogurt"
+      ],
+      "provider": "Impulsora Dalso",
+      "measure": "62*108 mm",
+      "poRef": "P00229"
+    },
+    {
+      "name": "Etiqueta Yogurt Mora Azul 1 L",
+      "unitCost": 1.98,
+      "isIngredient": false,
+      "applicableCategories": [
+        "All / Yogurt / Yogurt Litro",
+        "Yogurt"
+      ],
+      "provider": "Impulsora Dalso",
+      "measure": "85*150 mm",
+      "poRef": "P00229"
+    },
+    {
+      "name": "Etiqueta Yogurt Mora Azul 250 mL",
+      "unitCost": 1.59,
+      "isIngredient": false,
+      "applicableCategories": [
+        "All / Yogurt / Yogurt trescientos",
+        "Yogurt"
+      ],
+      "provider": "Impulsora Dalso",
+      "measure": "54*102 mm",
+      "poRef": "P00229"
+    },
+    {
+      "name": "Etiqueta Yogurt Mora Azul 500 mL",
+      "unitCost": 1.85,
+      "isIngredient": false,
+      "applicableCategories": [
+        "All / Yogurt / Yogurt medio",
+        "Yogurt"
+      ],
+      "provider": "Impulsora Dalso",
+      "measure": "62*108 mm",
+      "poRef": "P00229"
+    },
+    {
+      "name": "Etiqueta Yogurt Natural 1 L",
+      "unitCost": 1.98,
+      "isIngredient": false,
+      "applicableCategories": [
+        "All / Yogurt / Yogurt Litro",
+        "Yogurt"
+      ],
+      "provider": "Impulsora Dalso",
+      "measure": "85*150 mm",
+      "poRef": "P00229"
+    },
+    {
+      "name": "Etiqueta Yogurt Natural 250 mL",
+      "unitCost": 1.59,
+      "isIngredient": false,
+      "applicableCategories": [
+        "All / Yogurt / Yogurt trescientos",
+        "Yogurt"
+      ],
+      "provider": "Impulsora Dalso",
+      "measure": "54*102 mm",
+      "poRef": "P00229"
+    },
+    {
+      "name": "Etiqueta Yogurt Natural 500 mL",
+      "unitCost": 1.85,
+      "isIngredient": false,
+      "applicableCategories": [
+        "All / Yogurt / Yogurt medio",
+        "Yogurt"
+      ],
+      "provider": "Impulsora Dalso",
+      "measure": "62*108 mm",
+      "poRef": "P00229"
+    },
+    {
+      "name": "Etiqueta Yogurt Nuez 1 Lt",
+      "unitCost": 1.98,
+      "isIngredient": false,
+      "applicableCategories": [
+        "All / Yogurt / Yogurt Litro",
+        "Yogurt"
+      ],
+      "provider": "Impulsora Dalso",
+      "measure": "85*150 mm",
+      "poRef": "P00229"
+    },
+    {
+      "name": "Etiqueta Yogurt Nuez 250 mL",
+      "unitCost": 1.59,
+      "isIngredient": false,
+      "applicableCategories": [
+        "All / Yogurt / Yogurt trescientos",
+        "Yogurt"
+      ],
+      "provider": "Impulsora Dalso",
+      "measure": "54*102 mm",
+      "poRef": "P00229"
+    },
+    {
+      "name": "Etiqueta Yogurt Nuez 500 Ml",
+      "unitCost": 1.85,
+      "isIngredient": false,
+      "applicableCategories": [
+        "All / Yogurt / Yogurt medio",
+        "Yogurt"
+      ],
+      "provider": "Impulsora Dalso",
+      "measure": "62*108 mm",
+      "poRef": "P00229"
+    },
+    {
+      "name": "Etiqueta Yogurt Piña Coco 1 Lt",
+      "unitCost": 1.98,
+      "isIngredient": false,
+      "applicableCategories": [
+        "All / Yogurt / Yogurt Litro",
+        "Yogurt"
+      ],
+      "provider": "Impulsora Dalso",
+      "measure": "85*150 mm",
+      "poRef": "P00229"
+    },
+    {
+      "name": "Etiqueta Yogurt Piña Coco 250 Ml",
+      "unitCost": 1.59,
+      "isIngredient": false,
+      "applicableCategories": [
+        "All / Yogurt / Yogurt trescientos",
+        "Yogurt"
+      ],
+      "provider": "Impulsora Dalso",
+      "measure": "54*102 mm",
+      "poRef": "P00229"
+    },
+    {
+      "name": "Etiqueta Yogurt Piña Coco 500 Ml",
+      "unitCost": 1.85,
+      "isIngredient": false,
+      "applicableCategories": [
+        "All / Yogurt / Yogurt medio",
+        "Yogurt"
+      ],
+      "provider": "Impulsora Dalso",
+      "measure": "62*108 mm",
+      "poRef": "P00229"
+    },
+    {
+      "name": "Etiqueta Yogurt Zarzamora 1 L",
+      "unitCost": 1.98,
+      "isIngredient": false,
+      "applicableCategories": [
+        "All / Yogurt / Yogurt Litro",
+        "Yogurt"
+      ],
+      "provider": "Impulsora Dalso",
+      "measure": "85*150 mm",
+      "poRef": "P00229"
+    },
+    {
+      "name": "Etiqueta Yogurt Zarzamora 250 mL",
+      "unitCost": 1.59,
+      "isIngredient": false,
+      "applicableCategories": [
+        "All / Yogurt / Yogurt trescientos",
+        "Yogurt"
+      ],
+      "provider": "Impulsora Dalso",
+      "measure": "54*102 mm",
+      "poRef": "P00229"
+    },
+    {
+      "name": "Etiqueta Yogurt Zarzamora 500 mL",
+      "unitCost": 1.85,
+      "isIngredient": false,
+      "applicableCategories": [
+        "All / Yogurt / Yogurt medio",
+        "Yogurt"
+      ],
+      "provider": "Impulsora Dalso",
+      "measure": "62*108 mm",
+      "poRef": "P00229"
     }
   ],
   "skus": [
@@ -2296,7 +2696,7 @@
       "category": "All / Yogurt / Yogurt Litro",
       "peso": 1,
       "empaques": [],
-      "etiqueta": "",
+      "etiqueta": "Etiqueta Yogurt Cereales 1 Lt",
       "adicionales": []
     },
     {
@@ -2304,7 +2704,7 @@
       "category": "All / Yogurt / Yogurt trescientos",
       "peso": 0.25,
       "empaques": [],
-      "etiqueta": "",
+      "etiqueta": "Etiqueta Yogurt Cereales 250 mL",
       "adicionales": []
     },
     {
@@ -2312,7 +2712,7 @@
       "category": "All / Yogurt / Yogurt medio",
       "peso": 0.5,
       "empaques": [],
-      "etiqueta": "",
+      "etiqueta": "Etiqueta Yogurt Cereales 500 mL",
       "adicionales": []
     },
     {
@@ -2368,7 +2768,7 @@
       "category": "All / Yogurt / Yogurt Litro",
       "peso": 1,
       "empaques": [],
-      "etiqueta": "",
+      "etiqueta": "Etiqueta Yogurt Durazno 1 L",
       "adicionales": []
     },
     {
@@ -2376,7 +2776,7 @@
       "category": "All / Yogurt / Yogurt trescientos",
       "peso": 0.25,
       "empaques": [],
-      "etiqueta": "",
+      "etiqueta": "Etiqueta Yogurt Durazno 250 mL",
       "adicionales": []
     },
     {
@@ -2384,7 +2784,7 @@
       "category": "All / Yogurt / Yogurt medio",
       "peso": 0.5,
       "empaques": [],
-      "etiqueta": "",
+      "etiqueta": "Etiqueta Yogurt Durazno 500 mL",
       "adicionales": []
     },
     {
@@ -2416,7 +2816,7 @@
       "category": "All / Yogurt / Yogurt Litro",
       "peso": 1,
       "empaques": [],
-      "etiqueta": "",
+      "etiqueta": "Etiqueta Yogurt Fresa 1 L",
       "adicionales": []
     },
     {
@@ -2424,7 +2824,7 @@
       "category": "All / Yogurt / Yogurt trescientos",
       "peso": 0.25,
       "empaques": [],
-      "etiqueta": "",
+      "etiqueta": "Etiqueta Yogurt Fresa 250 mL",
       "adicionales": []
     },
     {
@@ -2432,7 +2832,7 @@
       "category": "All / Yogurt / Yogurt medio",
       "peso": 0.5,
       "empaques": [],
-      "etiqueta": "",
+      "etiqueta": "Etiqueta Yogurt Fresa 500 mL",
       "adicionales": []
     },
     {
@@ -2440,7 +2840,7 @@
       "category": "All / Yogurt / Yogurt Litro",
       "peso": 1,
       "empaques": [],
-      "etiqueta": "",
+      "etiqueta": "Etiqueta Yogurt Frutos Rojos 1 L",
       "adicionales": []
     },
     {
@@ -2448,7 +2848,7 @@
       "category": "All / Yogurt / Yogurt trescientos",
       "peso": 0.25,
       "empaques": [],
-      "etiqueta": "",
+      "etiqueta": "Etiqueta Yogurt Frutos Rojos 250 mL",
       "adicionales": []
     },
     {
@@ -2456,7 +2856,7 @@
       "category": "All / Yogurt / Yogurt medio",
       "peso": 0.5,
       "empaques": [],
-      "etiqueta": "",
+      "etiqueta": "Etiqueta Yogurt Frutos Rojos 500 mL",
       "adicionales": []
     },
     {
@@ -2536,7 +2936,7 @@
       "category": "All / Yogurt / Yogurt Litro",
       "peso": 1,
       "empaques": [],
-      "etiqueta": "",
+      "etiqueta": "Etiqueta Yogurt Mango 1 L",
       "adicionales": []
     },
     {
@@ -2544,7 +2944,7 @@
       "category": "All / Yogurt / Yogurt trescientos",
       "peso": 0.25,
       "empaques": [],
-      "etiqueta": "",
+      "etiqueta": "Etiqueta Yogurt Mango 250 mL",
       "adicionales": []
     },
     {
@@ -2552,7 +2952,7 @@
       "category": "All / Yogurt / Yogurt medio",
       "peso": 0.5,
       "empaques": [],
-      "etiqueta": "",
+      "etiqueta": "Etiqueta Yogurt Mango 500 mL",
       "adicionales": []
     },
     {
@@ -2632,7 +3032,7 @@
       "category": "All / Yogurt / Yogurt Litro",
       "peso": 1,
       "empaques": [],
-      "etiqueta": "",
+      "etiqueta": "Etiqueta Yogurt Mora Azul 1 L",
       "adicionales": []
     },
     {
@@ -2640,7 +3040,7 @@
       "category": "All / Yogurt / Yogurt trescientos",
       "peso": 0.25,
       "empaques": [],
-      "etiqueta": "",
+      "etiqueta": "Etiqueta Yogurt Mora Azul 250 mL",
       "adicionales": []
     },
     {
@@ -2648,7 +3048,7 @@
       "category": "All / Yogurt / Yogurt medio",
       "peso": 0.5,
       "empaques": [],
-      "etiqueta": "",
+      "etiqueta": "Etiqueta Yogurt Mora Azul 500 mL",
       "adicionales": []
     },
     {
@@ -2656,7 +3056,7 @@
       "category": "All / Yogurt / Yogurt Litro",
       "peso": 1,
       "empaques": [],
-      "etiqueta": "",
+      "etiqueta": "Etiqueta Yogurt Natural 1 L",
       "adicionales": []
     },
     {
@@ -2664,7 +3064,7 @@
       "category": "All / Yogurt / Yogurt trescientos",
       "peso": 0.25,
       "empaques": [],
-      "etiqueta": "",
+      "etiqueta": "Etiqueta Yogurt Natural 250 mL",
       "adicionales": []
     },
     {
@@ -2672,7 +3072,7 @@
       "category": "All / Yogurt / Yogurt medio",
       "peso": 0.5,
       "empaques": [],
-      "etiqueta": "",
+      "etiqueta": "Etiqueta Yogurt Natural 500 mL",
       "adicionales": []
     },
     {
@@ -2680,7 +3080,7 @@
       "category": "All / Yogurt / Yogurt Litro",
       "peso": 1,
       "empaques": [],
-      "etiqueta": "",
+      "etiqueta": "Etiqueta Yogurt Nuez 1 Lt",
       "adicionales": []
     },
     {
@@ -2688,7 +3088,7 @@
       "category": "All / Yogurt / Yogurt trescientos",
       "peso": 0.25,
       "empaques": [],
-      "etiqueta": "",
+      "etiqueta": "Etiqueta Yogurt Nuez 250 mL",
       "adicionales": []
     },
     {
@@ -2696,7 +3096,7 @@
       "category": "All / Yogurt / Yogurt medio",
       "peso": 0.5,
       "empaques": [],
-      "etiqueta": "",
+      "etiqueta": "Etiqueta Yogurt Nuez 500 Ml",
       "adicionales": []
     },
     {
@@ -2704,7 +3104,7 @@
       "category": "All / Yogurt / Yogurt Litro",
       "peso": 1,
       "empaques": [],
-      "etiqueta": "",
+      "etiqueta": "Etiqueta Yogurt Piña Coco 1 Lt",
       "adicionales": []
     },
     {
@@ -2712,7 +3112,7 @@
       "category": "All / Yogurt / Yogurt trescientos",
       "peso": 0.25,
       "empaques": [],
-      "etiqueta": "",
+      "etiqueta": "Etiqueta Yogurt Piña Coco 250 Ml",
       "adicionales": []
     },
     {
@@ -2720,7 +3120,7 @@
       "category": "All / Yogurt / Yogurt medio",
       "peso": 0.5,
       "empaques": [],
-      "etiqueta": "",
+      "etiqueta": "Etiqueta Yogurt Piña Coco 500 Ml",
       "adicionales": []
     },
     {
@@ -2728,7 +3128,7 @@
       "category": "All / Yogurt / Yogurt Litro",
       "peso": 1,
       "empaques": [],
-      "etiqueta": "",
+      "etiqueta": "Etiqueta Yogurt Zarzamora 1 L",
       "adicionales": []
     },
     {
@@ -2736,7 +3136,7 @@
       "category": "All / Yogurt / Yogurt trescientos",
       "peso": 0.25,
       "empaques": [],
-      "etiqueta": "",
+      "etiqueta": "Etiqueta Yogurt Zarzamora 250 mL",
       "adicionales": []
     },
     {
@@ -2744,7 +3144,7 @@
       "category": "All / Yogurt / Yogurt medio",
       "peso": 0.5,
       "empaques": [],
-      "etiqueta": "",
+      "etiqueta": "Etiqueta Yogurt Zarzamora 500 mL",
       "adicionales": []
     }
   ],
