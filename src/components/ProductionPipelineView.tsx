@@ -182,6 +182,37 @@ export default function ProductionPipelineView({
   const [yogModalFrioTemp, setYogModalFrioTemp] = useState('');
   const [yogModalFinalKg, setYogModalFinalKg] = useState('');
 
+  // Control Quesos Calientes (LT-PRO-03): Acidez inicial, 6 tomas temp. con fecha/hora, Etapas 1-3 + Modal
+  const makeEmptyCalTomas = () =>
+    Array.from({ length: 6 }, (_, i) => ({ toma: i + 1, fecha: todayStr, hora: '', tempC: '', etapa: '' }));
+  const [calAcidezIni, setCalAcidezIni] = useState('');
+  const [calTempIni, setCalTempIni] = useState('');
+  const [calPhIni, setCalPhIni] = useState('');
+  const [calProdIni, setCalProdIni] = useState('');
+  const [calProdFin, setCalProdFin] = useState('');
+  const [calPrensaIni, setCalPrensaIni] = useState('');
+  const [calPrensaFin, setCalPrensaFin] = useState('');
+  const [calReposoIni, setCalReposoIni] = useState('');
+  const [calReposoFin, setCalReposoFin] = useState('');
+  const [calTomas, setCalTomas] = useState<{ toma: number; fecha: string; hora: string; tempC: string; etapa: string }[]>(makeEmptyCalTomas);
+
+  const [calModalLot, setCalModalLot] = useState<any>(null);
+  const [calModalProdIni, setCalModalProdIni] = useState('');
+  const [calModalProdFin, setCalModalProdFin] = useState('');
+  const [calModalPrensaIni, setCalModalPrensaIni] = useState('');
+  const [calModalPrensaFin, setCalModalPrensaFin] = useState('');
+  const [calModalPesoPrensa, setCalModalPesoPrensa] = useState('');
+  const [calModalReposoIni, setCalModalReposoIni] = useState('');
+  const [calModalReposoFin, setCalModalReposoFin] = useState('');
+  const [calModalTempCamara, setCalModalTempCamara] = useState('');
+  const [calModalPesoReposo, setCalModalPesoReposo] = useState('');
+  const [calModalTomas, setCalModalTomas] = useState<{ toma: number; fecha: string; hora: string; tempC: string; etapa: string }[]>(makeEmptyCalTomas);
+
+  // Etapa 4 Especialización (Maduración)
+  const [espFechaHoraIni, setEspFechaHoraIni] = useState('');
+  const [espFechaHoraFin, setEspFechaHoraFin] = useState('');
+  const [espProcesoDif, setEspProcesoDif] = useState('');
+
   // ==========================
   // PHASE 3: ESPECIALIZACIÓN STATE
   // ==========================
@@ -635,6 +666,57 @@ export default function ProductionPipelineView({
     return Array.from(set);
   }, [empRows]);
 
+  // Alertas automáticas de Costo $0 en Producción (Fases 2, 3 y 4)
+  const lookupCostUi = (name: string): number => {
+    if (!name) return 0;
+    if (costMap[name] !== undefined) return Number(costMap[name]) || 0;
+    const low = name.trim().toLowerCase();
+    const key = Object.keys(costMap).find((k) => k.trim().toLowerCase() === low);
+    return key ? Number(costMap[key]) || 0 : 0;
+  };
+
+  const zeroCostBaseInsumos = useMemo(() => {
+    return baseInsumos
+      .filter((r) => {
+        if (!r.nombre || Number(r.cantidad) <= 0) return false;
+        if (r.nombre.toLowerCase().includes('agua purificada')) return false;
+        return lookupCostUi(r.nombre) <= 0;
+      })
+      .map((r) => r.nombre);
+  }, [baseInsumos, costMap]);
+
+  const zeroCostEspInsumos = useMemo(() => {
+    return espInsumos
+      .filter((r) => r.nombre && Number(r.cantidad) > 0 && lookupCostUi(r.nombre) <= 0)
+      .map((r) => r.nombre);
+  }, [espInsumos, costMap]);
+
+  const zeroCostEmpaqueAlerts = useMemo(() => {
+    const issues: string[] = [];
+    empRows.forEach((r) => {
+      if (Number(r.piezas) <= 0) return;
+      const emps = (r.empaques || []).filter(Boolean);
+      if (emps.length === 0) {
+        issues.push(`"${r.producto}" no tiene bolsa/envase asignado (empaque en $0).`);
+      } else {
+        emps.forEach((e) => {
+          if (lookupCostUi(e) <= 0) issues.push(`Empaque "${e}" en "${r.producto}" tiene costo $0.`);
+        });
+      }
+      if (!r.etiqueta) {
+        issues.push(`"${r.producto}" no tiene etiqueta asignada (etiqueta en $0).`);
+      } else if (lookupCostUi(r.etiqueta) <= 0) {
+        issues.push(`Etiqueta "${r.etiqueta}" en "${r.producto}" tiene costo $0.`);
+      }
+      (r.adicionales || []).forEach((ad) => {
+        if (ad && lookupCostUi(ad) <= 0) {
+          issues.push(`Adicional "${ad}" en "${r.producto}" tiene costo $0.`);
+        }
+      });
+    });
+    return Array.from(new Set(issues));
+  }, [empRows, costMap]);
+
   // ==========================
   // SUBMIT HANDLERS
   // ==========================
@@ -820,6 +902,30 @@ export default function ProductionPipelineView({
             }
           : undefined;
 
+      const calientesControlPayload =
+        baseFamilia === 'calientes'
+          ? {
+              acidezInicialD: calAcidezIni ? Number(calAcidezIni) : undefined,
+              tempInicialC: calTempIni ? Number(calTempIni) : undefined,
+              phInicial: calPhIni ? Number(calPhIni) : undefined,
+              produccionInicio: calProdIni || undefined,
+              produccionFin: calProdFin || undefined,
+              prensaInicio: calPrensaIni || undefined,
+              prensaFin: calPrensaFin || undefined,
+              reposoInicio: calReposoIni || undefined,
+              reposoFin: calReposoFin || undefined,
+              tomasTemperatura: calTomas
+                .filter((t) => t.hora.trim() || t.tempC.trim() || t.etapa.trim())
+                .map((t) => ({
+                  toma: t.toma,
+                  fecha: t.fecha || undefined,
+                  hora: t.hora || undefined,
+                  tempC: t.tempC ? Number(t.tempC) : undefined,
+                  etapa: t.etapa.trim() || undefined
+                }))
+            }
+          : undefined;
+
       const res = await apiFetch('/api/production/pipeline/base', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -838,10 +944,17 @@ export default function ProductionPipelineView({
           cantidadObtenida: Number(baseCantidadObtenida) || 0,
           sueroObtenido: Number(baseSuero) || 0,
           merma: Number(baseMerma) || 0,
-          acidezNota: baseAcidez || (baseFamilia === 'yogurt' && yogAcidezD ? `${yogAcidezD} °D` : ''),
+          acidezNota:
+            baseAcidez ||
+            (baseFamilia === 'yogurt' && yogAcidezD
+              ? `${yogAcidezD} °D`
+              : baseFamilia === 'calientes' && calAcidezIni
+              ? `Acidez inicial ${calAcidezIni} °D`
+              : ''),
           phAntes: basePhAntes ? Number(basePhAntes) : undefined,
           phDespues: basePhDespues ? Number(basePhDespues) : undefined,
           yogurtControl: yogurtControlPayload,
+          calientesControl: calientesControlPayload,
           insumos: insumosClean,
           notas: notasFinal
         })
@@ -871,6 +984,16 @@ export default function ProductionPipelineView({
         setYogHoraPastIni('');
         setYogHoraPastFin('');
         setYogHora44('');
+        setCalAcidezIni('');
+        setCalTempIni('');
+        setCalPhIni('');
+        setCalProdIni('');
+        setCalProdFin('');
+        setCalPrensaIni('');
+        setCalPrensaFin('');
+        setCalReposoIni('');
+        setCalReposoFin('');
+        setCalTomas(makeEmptyCalTomas());
         await loadAllData();
       } else {
         setFeedback({ type: 'error', text: data.message || 'Error guardando lote base.' });
@@ -916,6 +1039,9 @@ export default function ProductionPipelineView({
           operador: user?.username || 'Operador Planta',
           cantidadAsignada: Number(espCantAsignada) || 0,
           kgObtenidosInicial: Number(espKgInicial) > 0 ? Number(espKgInicial) : undefined,
+          especializacionInicio: espFechaHoraIni || undefined,
+          especializacionFin: espFechaHoraFin || undefined,
+          procesoDiferenciador: espProcesoDif.trim() || undefined,
           insumosAdicionales: insumosClean,
           notas: espNotas
         })
@@ -926,11 +1052,89 @@ export default function ProductionPipelineView({
         setEspSabor('');
         setEspCantAsignada('');
         setEspKgInicial('');
+        setEspFechaHoraIni('');
+        setEspFechaHoraFin('');
+        setEspProcesoDif('');
         setEspInsumos([]);
         setEspNotas('');
         await loadAllData();
       } else {
         setFeedback({ type: 'error', text: data.message || 'Error guardando especialización.' });
+      }
+    } catch (err: any) {
+      setFeedback({ type: 'error', text: err.message });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const openCalientesControlModal = (lot: any) => {
+    const cc = lot.calientesControl || {};
+    const existing = Array.isArray(cc.tomasTemperatura) ? cc.tomasTemperatura : [];
+    const sixTomas = Array.from({ length: 6 }, (_, i) => {
+      const found = existing.find((t: any) => Number(t.toma) === i + 1) || existing[i];
+      return {
+        toma: i + 1,
+        fecha: found?.fecha || todayStr,
+        hora: found?.hora || '',
+        tempC: found?.tempC !== undefined ? String(found.tempC) : '',
+        etapa: found?.etapa || ''
+      };
+    });
+    setCalModalLot(lot);
+    setCalModalProdIni(cc.produccionInicio || '');
+    setCalModalProdFin(cc.produccionFin || '');
+    setCalModalPrensaIni(cc.prensaInicio || '');
+    setCalModalPrensaFin(cc.prensaFin || '');
+    setCalModalPesoPrensa(cc.pesoSalidaPrensaKg !== undefined ? String(cc.pesoSalidaPrensaKg) : '');
+    setCalModalReposoIni(cc.reposoInicio || '');
+    setCalModalReposoFin(cc.reposoFin || '');
+    setCalModalTempCamara(cc.tempCamaraC !== undefined ? String(cc.tempCamaraC) : '');
+    setCalModalPesoReposo(cc.pesoPostReposoKg !== undefined ? String(cc.pesoPostReposoKg) : String(lot.cantidadInicial || ''));
+    setCalModalTomas(sixTomas);
+  };
+
+  const handleSaveCalientesControl = async () => {
+    if (!calModalLot) return;
+    setSaving(true);
+    try {
+      const tomasClean = calModalTomas
+        .filter((t) => t.hora.trim() || t.tempC.trim() || t.etapa.trim())
+        .map((t) => ({
+          toma: t.toma,
+          fecha: t.fecha || undefined,
+          hora: t.hora || undefined,
+          tempC: t.tempC ? Number(t.tempC) : undefined,
+          etapa: t.etapa.trim() || undefined
+        }));
+      const res = await apiFetch('/api/production/pipeline/calientes-control', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          lotId: calModalLot.id,
+          cantidadObtenida: Number(calModalPesoReposo) > 0 ? Number(calModalPesoReposo) : undefined,
+          calientesControl: {
+            ...(calModalLot.calientesControl || {}),
+            produccionInicio: calModalProdIni || undefined,
+            produccionFin: calModalProdFin || undefined,
+            prensaInicio: calModalPrensaIni || undefined,
+            prensaFin: calModalPrensaFin || undefined,
+            pesoSalidaPrensaKg: calModalPesoPrensa ? Number(calModalPesoPrensa) : undefined,
+            reposoInicio: calModalReposoIni || undefined,
+            reposoFin: calModalReposoFin || undefined,
+            tempCamaraC: calModalTempCamara ? Number(calModalTempCamara) : undefined,
+            pesoPostReposoKg: calModalPesoReposo ? Number(calModalPesoReposo) : undefined,
+            tomasTemperatura: tomasClean
+          }
+        })
+      });
+      const data = await res.json();
+      if (data.success) {
+        setFeedback({ type: 'success', text: data.message });
+        setCalModalLot(null);
+        await loadAllData();
+      } else {
+        setFeedback({ type: 'error', text: data.message || 'Error actualizando control de Quesos Calientes.' });
       }
     } catch (err: any) {
       setFeedback({ type: 'error', text: err.message });
@@ -2487,6 +2691,189 @@ export default function ProductionPipelineView({
                   })}
                 </div>
 
+                {/* Alerta Costo $0 en Insumos de Formulación (Fase 2) */}
+                {zeroCostBaseInsumos.length > 0 && (
+                  <div className="p-3 rounded-2xl bg-amber-50 border border-amber-300 text-xs text-amber-950 flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    <div>
+                      <span className="font-black">Alerta de Costo $0:</span>{' '}
+                      Los siguientes insumos usados tienen costo unitario en <b>$0.00</b>:{' '}
+                      <b>{zeroCostBaseInsumos.join(', ')}</b>. Puedes continuar, pero recuerda capturar su costo en <b>Costos de Insumos</b> para no distorsionar el costo real del lote.
+                    </div>
+                  </div>
+                )}
+
+                {/* Panel Quesos Calientes (LT-PRO-03): Acidez inicial, 6 tomas temp. y Etapas 1-3 */}
+                {baseFamilia === 'calientes' && (
+                  <div className="p-3.5 rounded-2xl bg-orange-50/70 border border-orange-200 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-1">
+                      <span className="text-xs font-black text-orange-950">
+                        Quesos Calientes · Acidez Inicial, 6 Tomas de Temp. y Etapas 1–3 (LT-PRO-03)
+                      </span>
+                      <span className="text-[10px] font-bold text-orange-700">
+                        Sin empaques en producción · Con fecha por procesos de varios días
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2">
+                      <div>
+                        <label className="block text-[10px] font-bold text-orange-950 mb-0.5">Acidez inicial (°D) *</label>
+                        <input
+                          type="number"
+                          step="0.1"
+                          value={calAcidezIni}
+                          onChange={(e) => setCalAcidezIni(e.target.value)}
+                          placeholder="Ej. 16.5"
+                          className="w-full px-2 py-1.5 border border-orange-300 rounded-lg text-xs bg-white font-bold"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Temp. inicial (°C)</label>
+                        <input
+                          type="number"
+                          step="0.1"
+                          value={calTempIni}
+                          onChange={(e) => setCalTempIni(e.target.value)}
+                          placeholder="Ej. 32"
+                          className="w-full px-2 py-1.5 border border-orange-200 rounded-lg text-xs bg-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-600 mb-0.5">pH inicial</label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          value={calPhIni}
+                          onChange={(e) => setCalPhIni(e.target.value)}
+                          placeholder="Ej. 6.65"
+                          className="w-full px-2 py-1.5 border border-orange-200 rounded-lg text-xs bg-white"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Líneas de tiempo: 1. Producción, 2. Prensa, 3. Reposo */}
+                    <div className="space-y-1.5">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <div>
+                          <label className="block text-[10px] font-bold text-orange-900 mb-0.5">1. Producción — Inicio (Fecha y Hora)</label>
+                          <input
+                            type="datetime-local"
+                            value={calProdIni}
+                            onChange={(e) => setCalProdIni(e.target.value)}
+                            className="w-full px-2 py-1.5 border border-orange-200 rounded-lg text-xs bg-white"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-bold text-orange-900 mb-0.5">1. Producción — Fin (Fecha y Hora)</label>
+                          <input
+                            type="datetime-local"
+                            value={calProdFin}
+                            onChange={(e) => setCalProdFin(e.target.value)}
+                            className="w-full px-2 py-1.5 border border-orange-200 rounded-lg text-xs bg-white"
+                          />
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <div>
+                          <label className="block text-[10px] font-bold text-amber-900 mb-0.5">2. Prensa — Inicio (Fecha y Hora)</label>
+                          <input
+                            type="datetime-local"
+                            value={calPrensaIni}
+                            onChange={(e) => setCalPrensaIni(e.target.value)}
+                            className="w-full px-2 py-1.5 border border-amber-200 rounded-lg text-xs bg-white"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-bold text-amber-900 mb-0.5">2. Prensa — Fin (Fecha y Hora)</label>
+                          <input
+                            type="datetime-local"
+                            value={calPrensaFin}
+                            onChange={(e) => setCalPrensaFin(e.target.value)}
+                            className="w-full px-2 py-1.5 border border-amber-200 rounded-lg text-xs bg-white"
+                          />
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <div>
+                          <label className="block text-[10px] font-bold text-sky-900 mb-0.5">3. Reposo — Inicio (Fecha y Hora)</label>
+                          <input
+                            type="datetime-local"
+                            value={calReposoIni}
+                            onChange={(e) => setCalReposoIni(e.target.value)}
+                            className="w-full px-2 py-1.5 border border-sky-200 rounded-lg text-xs bg-white"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-bold text-sky-900 mb-0.5">3. Reposo — Fin (Fecha y Hora)</label>
+                          <input
+                            type="datetime-local"
+                            value={calReposoFin}
+                            onChange={(e) => setCalReposoFin(e.target.value)}
+                            className="w-full px-2 py-1.5 border border-sky-200 rounded-lg text-xs bg-white"
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* 6 Tomas de Temperatura con Fecha y Hora */}
+                    <div className="space-y-1">
+                      <div className="text-[10px] font-black text-orange-950">
+                        Monitoreo de Temperatura (6 tomas con Fecha y Hora — puedes completar el resto después en la tarjeta del lote):
+                      </div>
+                      <div className="space-y-1">
+                        {calTomas.map((t, idx) => (
+                          <div key={t.toma} className="grid grid-cols-12 gap-1 items-center">
+                            <span className="col-span-1 text-[10px] font-black text-orange-900 text-center">#{t.toma}</span>
+                            <input
+                              type="date"
+                              value={t.fecha}
+                              onChange={(e) => {
+                                const next = [...calTomas];
+                                next[idx] = { ...next[idx], fecha: e.target.value };
+                                setCalTomas(next);
+                              }}
+                              className="col-span-3 px-1.5 py-1 border border-orange-200 rounded-lg text-[11px] bg-white"
+                            />
+                            <input
+                              type="time"
+                              value={t.hora}
+                              onChange={(e) => {
+                                const next = [...calTomas];
+                                next[idx] = { ...next[idx], hora: e.target.value };
+                                setCalTomas(next);
+                              }}
+                              className="col-span-3 px-1.5 py-1 border border-orange-200 rounded-lg text-[11px] bg-white"
+                            />
+                            <input
+                              type="number"
+                              step="0.1"
+                              value={t.tempC}
+                              onChange={(e) => {
+                                const next = [...calTomas];
+                                next[idx] = { ...next[idx], tempC: e.target.value };
+                                setCalTomas(next);
+                              }}
+                              placeholder="°C"
+                              className="col-span-2 px-1.5 py-1 border border-orange-300 rounded-lg text-xs font-bold bg-white"
+                            />
+                            <input
+                              type="text"
+                              value={t.etapa}
+                              onChange={(e) => {
+                                const next = [...calTomas];
+                                next[idx] = { ...next[idx], etapa: e.target.value };
+                                setCalTomas(next);
+                              }}
+                              placeholder="Etapa / Obs."
+                              className="col-span-3 px-1.5 py-1 border border-orange-200 rounded-lg text-[11px] bg-white"
+                            />
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
                 {baseFamilia === 'yogurt' && (
                   <div className="p-3.5 rounded-2xl bg-purple-50/70 border border-purple-200 space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-1">
@@ -2781,6 +3168,41 @@ export default function ProductionPipelineView({
                           <span>Disp: <b className="text-emerald-700">{lot.saldoDisponible} {lot.unidad}</b> / {lot.cantidadInicial}</span>
                           <span className="font-bold text-slate-700">${Number(lot.costoUnitario || 0).toFixed(2)}/{lot.unidad}</span>
                         </div>
+                        {lot.familia === 'calientes' && (
+                          <div className="space-y-1.5">
+                            <div className="flex flex-wrap gap-1 text-[10px] font-bold">
+                              <span className="px-2 py-0.5 rounded-full bg-orange-100 text-orange-900">
+                                Temp.: {(lot.calientesControl?.tomasTemperatura || []).length}/6 tomas
+                              </span>
+                              {lot.calientesControl?.acidezInicialD !== undefined && (
+                                <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900">
+                                  Acidez: {lot.calientesControl.acidezInicialD} °D
+                                </span>
+                              )}
+                              <span
+                                className={`px-2 py-0.5 rounded-full ${
+                                  lot.calientesControl?.prensaFin ? 'bg-emerald-100 text-emerald-900' : 'bg-slate-100 text-slate-600'
+                                }`}
+                              >
+                                Prensa: {lot.calientesControl?.prensaFin ? 'OK' : 'Pend.'}
+                              </span>
+                              <span
+                                className={`px-2 py-0.5 rounded-full ${
+                                  lot.calientesControl?.reposoFin ? 'bg-sky-100 text-sky-900' : 'bg-slate-100 text-slate-600'
+                                }`}
+                              >
+                                Reposo: {lot.calientesControl?.reposoFin ? 'OK' : 'Pend.'}
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => openCalientesControlModal(lot)}
+                              className="w-full py-1.5 bg-orange-600 hover:bg-orange-700 text-white rounded-xl text-[11px] font-bold"
+                            >
+                              Tiempos / 6 Temp. / Prensa / Reposo
+                            </button>
+                          </div>
+                        )}
                         {lot.familia === 'yogurt' && (
                           <div className="space-y-1.5">
                             <div className="flex flex-wrap gap-1 text-[10px] font-bold">
@@ -2891,6 +3313,54 @@ export default function ProductionPipelineView({
                     </select>
                   </div>
                 </div>
+
+                {selectedEspParent?.familia === 'calientes' && (
+                  <div className="p-3 rounded-2xl bg-orange-50/70 border border-orange-200 space-y-2">
+                    <div className="text-xs font-black text-orange-950">
+                      Etapa 4 · Especialización / Maduración (Quesos Calientes · LT-PRO-03)
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <div>
+                        <label className="block text-[10px] font-bold text-orange-900 mb-0.5">Fecha y Hora Inicio</label>
+                        <input
+                          type="datetime-local"
+                          value={espFechaHoraIni}
+                          onChange={(e) => setEspFechaHoraIni(e.target.value)}
+                          className="w-full px-2 py-1.5 border border-orange-200 rounded-lg text-xs bg-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold text-orange-900 mb-0.5">Fecha y Hora Fin</label>
+                        <input
+                          type="datetime-local"
+                          value={espFechaHoraFin}
+                          onChange={(e) => setEspFechaHoraFin(e.target.value)}
+                          className="w-full px-2 py-1.5 border border-orange-200 rounded-lg text-xs bg-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold text-orange-900 mb-0.5">Proceso diferenciador</label>
+                        <input
+                          type="text"
+                          value={espProcesoDif}
+                          onChange={(e) => setEspProcesoDif(e.target.value)}
+                          placeholder="Ej. Maduración 15d / Barra / Rallado / Jalapeño"
+                          className="w-full px-2 py-1.5 border border-orange-200 rounded-lg text-xs bg-white"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {zeroCostEspInsumos.length > 0 && (
+                  <div className="p-3 rounded-2xl bg-amber-50 border border-amber-300 text-xs text-amber-950 flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    <div>
+                      <span className="font-black">Alerta de Costo $0:</span>{' '}
+                      Adicional(es) con costo en <b>$0.00</b>: <b>{zeroCostEspInsumos.join(', ')}</b>. Actualiza su costo en <b>Costos de Insumos</b> para evitar subcosteo.
+                    </div>
+                  </div>
+                )}
 
                 {selectedEspParent?.familia === 'yogurt' && (
                   <div className="px-3.5 py-2.5 rounded-2xl bg-purple-50 border border-purple-200 text-xs text-purple-950 flex flex-wrap items-center justify-between gap-2">
@@ -3302,6 +3772,21 @@ export default function ProductionPipelineView({
                       </table>
                     </div>
                   </div>
+
+                  {/* Alerta de Costo $0 en Empaque / Etiquetas / Adicionales */}
+                  {zeroCostEmpaqueAlerts.length > 0 && (
+                    <div className="p-3.5 bg-amber-50 border border-amber-300 rounded-2xl text-xs text-amber-950 space-y-1">
+                      <div className="font-black flex items-center gap-1.5 text-amber-900">
+                        <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                        <span>Alerta de Costo $0 en Empaque / Etiqueta ({zeroCostEmpaqueAlerts.length})</span>
+                      </div>
+                      <ul className="list-disc pl-5 space-y-0.5 text-[11px]">
+                        {zeroCostEmpaqueAlerts.map((msg, i) => (
+                          <li key={i}>{msg}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
 
                   {/* Adicionales requeridos por SKUs con sabor + Lote de Origen Obligatorio */}
                   {activeAdicionalesNames.length > 0 && (
@@ -3908,6 +4393,135 @@ export default function ProductionPipelineView({
         </div>
         );
       })()}
+
+      {/* Modal: Control Quesos Calientes — 6 Tomas Temp. con Fecha/Hora + Etapas 1–3 (LT-PRO-03) */}
+      {calModalLot && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-2xl w-full max-h-[90vh] overflow-y-auto p-6 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between">
+              <div>
+                <h4 className="font-black text-slate-900">Quesos Calientes · 6 Tomas Temp., Prensa y Reposo (LT-PRO-03)</h4>
+                <p className="text-xs text-slate-500">
+                  Lote <b className="font-mono text-orange-900">{calModalLot.lote}</b> · Registra las 6 tomas de temperatura con fecha/hora y los tiempos reales de Prensa y Reposo.
+                </p>
+              </div>
+              <button onClick={() => setCalModalLot(null)} className="p-1 text-slate-400 hover:text-slate-700">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-3.5 rounded-2xl bg-orange-50/70 border border-orange-200 space-y-2">
+              <div className="text-xs font-black text-orange-950">Monitoreo de Temperatura (6 tomas con Fecha y Hora)</div>
+              <div className="space-y-1.5">
+                {calModalTomas.map((t, idx) => (
+                  <div key={t.toma} className="grid grid-cols-12 gap-1.5 items-center">
+                    <span className="col-span-1 text-xs font-black text-orange-900 text-center">#{t.toma}</span>
+                    <input
+                      type="date"
+                      value={t.fecha}
+                      onChange={(e) => {
+                        const next = [...calModalTomas];
+                        next[idx] = { ...next[idx], fecha: e.target.value };
+                        setCalModalTomas(next);
+                      }}
+                      className="col-span-3 px-2 py-1 border border-orange-200 rounded-lg text-xs bg-white"
+                    />
+                    <input
+                      type="time"
+                      value={t.hora}
+                      onChange={(e) => {
+                        const next = [...calModalTomas];
+                        next[idx] = { ...next[idx], hora: e.target.value };
+                        setCalModalTomas(next);
+                      }}
+                      className="col-span-2 px-1.5 py-1 border border-orange-200 rounded-lg text-xs bg-white"
+                    />
+                    <input
+                      type="number"
+                      step="0.1"
+                      value={t.tempC}
+                      onChange={(e) => {
+                        const next = [...calModalTomas];
+                        next[idx] = { ...next[idx], tempC: e.target.value };
+                        setCalModalTomas(next);
+                      }}
+                      placeholder="°C"
+                      className="col-span-2 px-2 py-1 border border-orange-300 rounded-lg text-xs font-bold bg-white"
+                    />
+                    <input
+                      type="text"
+                      value={t.etapa}
+                      onChange={(e) => {
+                        const next = [...calModalTomas];
+                        next[idx] = { ...next[idx], etapa: e.target.value };
+                        setCalModalTomas(next);
+                      }}
+                      placeholder="Etapa / Obs."
+                      className="col-span-4 px-2 py-1 border border-orange-200 rounded-lg text-xs bg-white"
+                    />
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="p-3.5 rounded-2xl bg-amber-50/70 border border-amber-200 space-y-2">
+              <div className="text-xs font-black text-amber-950">Etapas 1, 2 y 3 · Fechas y Horas de Inicio / Fin</div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-700 mb-0.5">1. Producción Inicio</label>
+                  <input type="datetime-local" value={calModalProdIni} onChange={(e) => setCalModalProdIni(e.target.value)} className="w-full px-2 py-1.5 border border-amber-200 rounded-lg text-xs bg-white" />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-700 mb-0.5">1. Producción Fin</label>
+                  <input type="datetime-local" value={calModalProdFin} onChange={(e) => setCalModalProdFin(e.target.value)} className="w-full px-2 py-1.5 border border-amber-200 rounded-lg text-xs bg-white" />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-amber-900 mb-0.5">2. Prensa Inicio</label>
+                  <input type="datetime-local" value={calModalPrensaIni} onChange={(e) => setCalModalPrensaIni(e.target.value)} className="w-full px-2 py-1.5 border border-amber-200 rounded-lg text-xs bg-white" />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-amber-900 mb-0.5">2. Prensa Fin</label>
+                  <input type="datetime-local" value={calModalPrensaFin} onChange={(e) => setCalModalPrensaFin(e.target.value)} className="w-full px-2 py-1.5 border border-amber-200 rounded-lg text-xs bg-white" />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-sky-900 mb-0.5">3. Reposo Inicio</label>
+                  <input type="datetime-local" value={calModalReposoIni} onChange={(e) => setCalModalReposoIni(e.target.value)} className="w-full px-2 py-1.5 border border-sky-200 rounded-lg text-xs bg-white" />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-sky-900 mb-0.5">3. Reposo Fin</label>
+                  <input type="datetime-local" value={calModalReposoFin} onChange={(e) => setCalModalReposoFin(e.target.value)} className="w-full px-2 py-1.5 border border-sky-200 rounded-lg text-xs bg-white" />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-700 mb-0.5">Peso salida prensa (kg)</label>
+                  <input type="number" step="0.01" value={calModalPesoPrensa} onChange={(e) => setCalModalPesoPrensa(e.target.value)} className="w-full px-2 py-1.5 border border-amber-200 rounded-lg text-xs bg-white" />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-emerald-900 mb-0.5">Peso post-reposo (kg · actualiza saldo)</label>
+                  <input type="number" step="0.01" value={calModalPesoReposo} onChange={(e) => setCalModalPesoReposo(e.target.value)} className="w-full px-2 py-1.5 border border-emerald-300 rounded-lg text-xs font-black bg-white" />
+                </div>
+              </div>
+            </div>
+
+            <div className="flex gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setCalModalLot(null)}
+                className="flex-1 py-2.5 bg-slate-100 text-slate-700 rounded-xl text-xs font-bold"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={handleSaveCalientesControl}
+                disabled={saving}
+                className="flex-1 py-2.5 bg-orange-600 hover:bg-orange-700 disabled:opacity-50 text-white rounded-xl text-xs font-black"
+              >
+                {saving ? 'Guardando...' : 'Guardar Control Quesos Calientes'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Modal: Control Yogurt — Momento 2 (Fermentado c/2h hasta 24h) y Momento 3 (Refrigerar ≤ 4 °C) */}
       {yogModalLot && (

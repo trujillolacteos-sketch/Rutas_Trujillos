@@ -80,12 +80,11 @@ export const PIPELINE_FAMILIES: FamilyDefinition[] = [
     insumosSugeridos: [
       { nombre: 'Cloruro de Calcio', origenDefault: 'TASSA' },
       { nombre: 'Cuajo', origenDefault: 'TASSA' },
-      { nombre: 'CULTIVO BGP93', origenDefault: 'RAFF' },
       { nombre: 'CULTIVO MOT096FE', origenDefault: 'RAFF' },
       { nombre: 'CULTIVO MOTCO92EE', origenDefault: 'RAFF' },
       { nombre: 'CULTIVO MS064CP', origenDefault: 'RAFF' },
+      { nombre: 'CULTIVO BGP93', origenDefault: 'RAFF' },
       { nombre: 'Sal Refinada', origenDefault: 'TASSA' },
-      { nombre: 'Dióxido', origenDefault: 'TASSA' },
       { nombre: 'Natamicina', origenDefault: 'TASSA' }
     ],
     subtipos: [
@@ -421,6 +420,39 @@ export interface YogurtProcessControl {
   tempRefrigeracionC?: number;
 }
 
+export interface CheeseTempReading {
+  toma: number; // 1..6
+  fecha?: string; // YYYY-MM-DD
+  hora?: string; // HH:mm
+  tempC?: number;
+  etapa?: string;
+}
+
+export interface HotCheeseProcessControl {
+  acidezInicialD?: number;
+  tempInicialC?: number;
+  phInicial?: number;
+  // Etapa 1: Producción
+  produccionInicio?: string; // YYYY-MM-DDTHH:mm
+  produccionFin?: string;
+  phFinalTina?: number;
+  // Etapa 2: Prensa
+  prensaInicio?: string;
+  prensaFin?: string;
+  pesoSalidaPrensaKg?: number;
+  // Etapa 3: Reposo
+  reposoInicio?: string;
+  reposoFin?: string;
+  tempCamaraC?: number;
+  pesoPostReposoKg?: number;
+  // Monitoreo de 6 tomas de temperatura con fecha y hora
+  tomasTemperatura?: CheeseTempReading[];
+  // Etapa 4: Especialización / Maduración
+  especializacionInicio?: string;
+  especializacionFin?: string;
+  procesoDiferenciador?: string;
+}
+
 export interface PipelineLot {
   id: string;
   lote: string;
@@ -480,6 +512,7 @@ export interface PipelineLot {
   phAntes?: number;
   phDespues?: number;
   yogurtControl?: YogurtProcessControl;
+  calientesControl?: HotCheeseProcessControl;
 
   // Costos (preservando exactamente las fórmulas actuales)
   costoTotal: number;
@@ -939,6 +972,7 @@ export async function createPipelineBase(data: {
   phAntes?: number;
   phDespues?: number;
   yogurtControl?: YogurtProcessControl;
+  calientesControl?: HotCheeseProcessControl;
   insumos: { nombre: string; cantidad: number; loteOrigen?: string; origen?: string }[];
   notas?: string;
 }): Promise<{ success: boolean; message: string; lot?: PipelineLot }> {
@@ -1182,6 +1216,7 @@ export async function createPipelineBase(data: {
     phAntes: data.phAntes !== undefined && data.phAntes !== null ? Number(data.phAntes) : undefined,
     phDespues: data.phDespues !== undefined && data.phDespues !== null ? Number(data.phDespues) : undefined,
     yogurtControl: data.yogurtControl,
+    calientesControl: data.calientesControl,
     costoTotal,
     costoUnitario,
     ajusteCrema,
@@ -1267,6 +1302,9 @@ export async function createPipelineEspecializacion(data: {
   operador?: string;
   cantidadAsignada: number; // Kg o Litros tomados del lote Base
   kgObtenidosInicial?: number; // Si difiere de cantidadAsignada (ej. al agregar mermelada o desuerado inicial)
+  especializacionInicio?: string;
+  especializacionFin?: string;
+  procesoDiferenciador?: string;
   insumosAdicionales?: { nombre: string; cantidad: number; loteOrigen?: string; origen?: string }[];
   notas?: string;
 }): Promise<{ success: boolean; message: string; lot?: PipelineLot }> {
@@ -1362,6 +1400,15 @@ export async function createPipelineEspecializacion(data: {
     kgAntesDesuerado: cantidadFinal,
     merma: mermaEspecializacionKg,
     mermaEspecializacionKg: mermaEspecializacionKg > 0 ? mermaEspecializacionKg : undefined,
+    calientesControl:
+      data.especializacionInicio || data.especializacionFin || data.procesoDiferenciador
+        ? {
+            ...(parentLot.calientesControl || {}),
+            especializacionInicio: data.especializacionInicio || undefined,
+            especializacionFin: data.especializacionFin || undefined,
+            procesoDiferenciador: data.procesoDiferenciador || undefined
+          }
+        : parentLot.calientesControl,
     costoTotal,
     costoUnitario,
     ajusteCrema: 0,
@@ -1419,6 +1466,47 @@ export async function createPipelineEspecializacion(data: {
     success: true,
     message: `✅ Sub-lote ${lote} (${subtipoDef.nombre}${newLot.saborVariante ? ' · ' + newLot.saborVariante : ''}) creado con ${cantidadFinal} ${newLot.unidad}. Listo para reposo/desuerado o Empaque.`,
     lot: newLot
+  };
+}
+
+// =========================================================================
+// ACTUALIZAR CONTROL DE QUESOS CALIENTES (6 TOMAS TEMP. + ETAPAS 1-3: PROD., PRENSA, REPOSO)
+// Permite ir registrando tomas de temperatura de varios días y horarios de Prensa / Reposo (LT-PRO-03).
+// =========================================================================
+export function updatePipelineCalientesControl(data: {
+  lotId: string;
+  calientesControl: HotCheeseProcessControl;
+  cantidadObtenida?: number;
+  notas?: string;
+}): { success: boolean; message: string; lot?: PipelineLot } {
+  const lots = loadPipelineLots();
+  const lot = lots.find((l) => l.id === data.lotId || l.lote === data.lotId);
+  if (!lot) return { success: false, message: 'Lote de Quesos Calientes no encontrado.' };
+
+  lot.calientesControl = {
+    ...(lot.calientesControl || {}),
+    ...(data.calientesControl || {})
+  };
+
+  if (data.cantidadObtenida !== undefined && Number(data.cantidadObtenida) > 0) {
+    const newKg = Number(data.cantidadObtenida);
+    const yaUsado = Math.max(0, (Number(lot.cantidadInicial) || 0) - (Number(lot.saldoDisponible) || 0));
+    lot.cantidadInicial = newKg;
+    lot.saldoDisponible = Math.max(0, Number((newKg - yaUsado).toFixed(3)));
+    if (lot.costoTotal > 0 && newKg > 0) {
+      lot.costoUnitario = Number((lot.costoTotal / newKg).toFixed(4));
+    }
+  }
+
+  if (data.notas !== undefined && data.notas.trim()) {
+    lot.notas = data.notas.trim();
+  }
+
+  savePipelineLots(lots);
+  return {
+    success: true,
+    message: `✅ Control de etapas y temperaturas actualizado en lote ${lot.lote}.`,
+    lot
   };
 }
 
