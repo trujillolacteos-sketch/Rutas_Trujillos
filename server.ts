@@ -63,6 +63,10 @@ import {
   loadTrackingLogsFromSheet
 } from './server/trackingSheetService.ts';
 import {
+  saveClientOverridesToGoogleSheet,
+  loadClientOverridesFromGoogleSheet
+} from './server/clientOverridesSheetService.ts';
+import {
   loadLocalLineReports,
   createLineReport,
   deleteLineReport
@@ -601,6 +605,47 @@ async function initPersistentDatabase() {
     console.warn("Google Sheets Asignación de Rutas notice (continuing with local state):", aErr.message);
   }
 
+  // Google Sheets Clientes Sobre Pedido & Overrides Manuales Persistence (Nunca se pierden en reinicios/despliegues)
+  try {
+    const sheetClientOvs = await loadClientOverridesFromGoogleSheet();
+    if (sheetClientOvs && sheetClientOvs.count > 0) {
+      const currentState = loadState();
+      if (!currentState.clientOverrides) currentState.clientOverrides = {};
+      for (const [cid, sheetOv] of Object.entries(sheetClientOvs.overrides)) {
+        const prevOv = currentState.clientOverrides[cid] || {};
+        currentState.clientOverrides[cid] = { ...prevOv, ...sheetOv };
+      }
+      const onDemandSet = new Set(sheetClientOvs.onDemandIds.map((id) => Number(id)));
+      if (Array.isArray(currentState.clients)) {
+        currentState.clients.forEach((cl: any) => {
+          const ov = currentState.clientOverrides[cl.id] || currentState.clientOverrides[String(cl.id)];
+          if (!ov) return;
+          if (ov.onDemand === true) {
+            cl.onDemand = true;
+            cl.onDemandUpdatedBy = ov.onDemandUpdatedBy || cl.onDemandUpdatedBy;
+            cl.onDemandUpdatedAt = ov.onDemandUpdatedAt || cl.onDemandUpdatedAt;
+            cl.assignedRouteId = undefined;
+            cl.permanentRouteId = undefined;
+            cl.assignedDay = undefined;
+            cl.permanentDay = undefined;
+            cl.assignedDays = undefined;
+            cl.permanentDays = undefined;
+          }
+          if (ov.isActive === false) cl.isActive = false;
+        });
+      }
+      if (onDemandSet.size > 0 && Array.isArray(currentState.visits)) {
+        currentState.visits = currentState.visits.filter(
+          (v: any) => !(onDemandSet.has(Number(v.clientId)) && !v.isExtra && v.status === 'PENDIENTE')
+        );
+      }
+      saveState(currentState, { immediateRemote: true });
+      console.log(`[clientOverridesSheet] ✅ Restaurados ${sheetClientOvs.count} overrides de clientes (${sheetClientOvs.onDemandIds.length} Sobre Pedido) desde Google Sheets al iniciar.`);
+    }
+  } catch (coErr: any) {
+    console.warn("Google Sheets Clientes Sobre Pedido notice (continuing with local state):", coErr?.message);
+  }
+
   // Google Sheets Trazabilidad de Producción (Pipeline 3/4 Fases - Sin SQL)
   try {
     await initPipelineOnStartup();
@@ -800,6 +845,24 @@ export async function triggerWeeklyAutomatedSync(options: { preserveExplicitRout
         }
       }
 
+      // Siempre verificar clientes "Sobre Pedido" y overrides manuales desde Google Sheets antes de recalcular
+      try {
+        const sheetClientOvs = await loadClientOverridesFromGoogleSheet();
+        if (sheetClientOvs && sheetClientOvs.count > 0) {
+          if (!existingState.clientOverrides) existingState.clientOverrides = {};
+          for (const [cid, sheetOv] of Object.entries(sheetClientOvs.overrides)) {
+            const prevOv = existingState.clientOverrides[cid] || {};
+            // Solo restaurar desde Sheets si el servidor no tiene un cambio más reciente en memoria
+            const prevTs = prevOv.onDemandUpdatedAt ? Date.parse(prevOv.onDemandUpdatedAt) : 0;
+            const sheetTs = sheetOv.onDemandUpdatedAt ? Date.parse(sheetOv.onDemandUpdatedAt) : 0;
+            if (prevOv.onDemand === false && prevTs > sheetTs) continue;
+            existingState.clientOverrides[cid] = { ...prevOv, ...sheetOv };
+          }
+        }
+      } catch (sheetCoErr: any) {
+        console.warn('[triggerWeeklyAutomatedSync] Aviso leyendo Clientes_Sobre_Pedido desde Sheets:', sheetCoErr?.message);
+      }
+
       try {
         await syncCommissions();
       } catch (commErr) {
@@ -850,7 +913,7 @@ export async function triggerWeeklyAutomatedSync(options: { preserveExplicitRout
         lastSync: new Date().toISOString(),
         stateVersion: Date.now()
       };
-      saveState(state);
+      saveState(state, { immediateRemote: true });
       console.log("Cálculo automático semanal completado con éxito.");
 
       // Respaldo asíncrono permanente de planes y rutas semanales en Google Sheets
@@ -978,12 +1041,41 @@ export function loadState(): AppState {
 // Caché de respuesta serializada + comprimida para GET /api/data (evita re-serializar en cada petición)
 let _apiDataCache: { version: number; jsonStr: string; gzipBuf: Buffer | null } | null = null;
 let _saveDiskTimer: ReturnType<typeof setTimeout> | null = null;
+let _remotePersistTimer: ReturnType<typeof setTimeout> | null = null;
 let _diskWriteInFlight = false;
 let _pendingDiskFlush = false;
+let _forceNextRemotePersist = false;
 let _lastBackupWriteAt = 0;
 let _lastRemotePersistAt = 0;
 const BACKUP_THROTTLE_MS = 5 * 60 * 1000; // Respaldo backup/cifrado local cada 5 min sin bloquear Event Loop
-const REMOTE_PERSIST_THROTTLE_MS = 15 * 1000; // Evita saturar Firestore/PG en ráfagas de GPS
+const REMOTE_PERSIST_THROTTLE_MS = 15 * 1000; // Evita saturar Firestore/PG en ráfagas de GPS (con reintento garantizado)
+
+function persistStateRemotely(serialized: string): void {
+  _lastRemotePersistAt = Date.now();
+  if (_remotePersistTimer) {
+    clearTimeout(_remotePersistTimer);
+    _remotePersistTimer = null;
+  }
+  try {
+    adminDb.collection('app_state').doc('master_state').set({
+      data: serialized,
+      updated_at: new Date().toISOString()
+    }).catch((err: any) => {
+      console.warn('[persistStateRemotely] Aviso Firestore:', err?.message || err);
+    });
+  } catch {}
+
+  if (process.env.DATABASE_URL) {
+    pool.query(`
+      INSERT INTO app_state (key, data, updated_at)
+      VALUES ('master_state', $1, NOW())
+      ON CONFLICT (key) DO UPDATE
+      SET data = EXCLUDED.data, updated_at = NOW();
+    `, [serialized]).catch((err: any) => {
+      console.warn("Notice: could not persist state to PostgreSQL:", err.message);
+    });
+  }
+}
 
 async function flushStateToDiskAsync(): Promise<void> {
   if (_diskWriteInFlight) {
@@ -993,6 +1085,8 @@ async function flushStateToDiskAsync(): Promise<void> {
   const snapshot = _cachedState;
   if (!snapshot) return;
 
+  const shouldForceRemote = _forceNextRemotePersist;
+  _forceNextRemotePersist = false;
   _diskWriteInFlight = true;
   _pendingDiskFlush = false;
   try {
@@ -1012,25 +1106,18 @@ async function flushStateToDiskAsync(): Promise<void> {
       saveLocalEncryptedBackupAsync(serialized).catch(() => {});
     }
 
-    if (now - _lastRemotePersistAt >= REMOTE_PERSIST_THROTTLE_MS) {
-      _lastRemotePersistAt = now;
-      try {
-        adminDb.collection('app_state').doc('master_state').set({
-          data: serialized,
-          updated_at: new Date().toISOString()
-        }).catch(() => {});
-      } catch {}
-
-      if (process.env.DATABASE_URL) {
-        pool.query(`
-          INSERT INTO app_state (key, data, updated_at)
-          VALUES ('master_state', $1, NOW())
-          ON CONFLICT (key) DO UPDATE
-          SET data = EXCLUDED.data, updated_at = NOW();
-        `, [serialized]).catch((err: any) => {
-          console.warn("Notice: could not persist state to PostgreSQL:", err.message);
-        });
-      }
+    const elapsedRemote = now - _lastRemotePersistAt;
+    if (shouldForceRemote || elapsedRemote >= REMOTE_PERSIST_THROTTLE_MS) {
+      persistStateRemotely(serialized);
+    } else if (!_remotePersistTimer) {
+      // Garantizar que NUNCA se pierda el último cambio aunque caiga dentro de la ventana de 15 s
+      const waitMs = Math.max(500, REMOTE_PERSIST_THROTTLE_MS - elapsedRemote + 100);
+      _remotePersistTimer = setTimeout(() => {
+        _remotePersistTimer = null;
+        if (_cachedState) {
+          persistStateRemotely(JSON.stringify(_cachedState));
+        }
+      }, waitMs);
     }
   } catch (e) {
     console.error("Error writing data_store.json", e);
@@ -1049,6 +1136,10 @@ function flushStateSyncOnShutdown() {
   if (_saveDiskTimer) {
     clearTimeout(_saveDiskTimer);
     _saveDiskTimer = null;
+  }
+  if (_remotePersistTimer) {
+    clearTimeout(_remotePersistTimer);
+    _remotePersistTimer = null;
   }
   if (!_cachedState) return;
   try {
@@ -1070,7 +1161,7 @@ process.once('SIGINT', () => {
   process.exit(0);
 });
 
-export function saveState(state: any) {
+export function saveState(state: any, options?: { immediateRemote?: boolean }) {
   // Evitar crecimiento ilimitado de logs informativos de sincronización (conserva últimos 200)
   if (Array.isArray(state.syncLogs) && state.syncLogs.length > 200) {
     state.syncLogs = state.syncLogs.slice(-200);
@@ -1080,13 +1171,17 @@ export function saveState(state: any) {
   _cachedState = state;
   _apiDataCache = null;
 
+  if (options?.immediateRemote) {
+    _forceNextRemotePersist = true;
+  }
+
   if (_saveDiskTimer) {
     clearTimeout(_saveDiskTimer);
   }
   _saveDiskTimer = setTimeout(() => {
     _saveDiskTimer = null;
     flushStateToDiskAsync().catch(() => {});
-  }, 600);
+  }, options?.immediateRemote ? 50 : 600);
 }
 
 async function startServer() {
@@ -1219,8 +1314,27 @@ async function startServer() {
         if (req.body?.zoneOverrides) {
           existing.zoneOverrides = { ...(existing.zoneOverrides || {}), ...req.body.zoneOverrides };
         }
-        if (req.body?.clientOverrides) {
-          existing.clientOverrides = { ...(existing.clientOverrides || {}), ...req.body.clientOverrides };
+        if (req.body?.clientOverrides && typeof req.body.clientOverrides === 'object') {
+          if (!existing.clientOverrides) existing.clientOverrides = {};
+          for (const [cid, incomingOv] of Object.entries(req.body.clientOverrides)) {
+            if (!incomingOv || typeof incomingOv !== 'object') continue;
+            const prevOv = existing.clientOverrides[cid] || {};
+            const mergedOv: any = { ...prevOv, ...(incomingOv as any) };
+            // Blindaje: POST /api/sync nunca debe borrar onDemand=true por una copia vieja del navegador;
+            // la modalidad "Sobre Pedido" solo se cambia en sus endpoints dedicados con verificación de rol.
+            if (prevOv.onDemand === true) {
+              mergedOv.onDemand = true;
+              mergedOv.onDemandUpdatedBy = prevOv.onDemandUpdatedBy || mergedOv.onDemandUpdatedBy;
+              mergedOv.onDemandUpdatedAt = prevOv.onDemandUpdatedAt || mergedOv.onDemandUpdatedAt;
+              mergedOv.assignedRouteId = null;
+              mergedOv.permanentRouteId = null;
+              mergedOv.assignedDay = null;
+              mergedOv.permanentDay = null;
+              mergedOv.assignedDays = null;
+              mergedOv.permanentDays = null;
+            }
+            existing.clientOverrides[cid] = mergedOv;
+          }
         }
         if (req.body?.disabledZones) {
           existing.disabledZones = req.body.disabledZones;
@@ -1828,7 +1942,11 @@ async function startServer() {
       }
     }
 
-    saveState(state);
+    saveState(state, { immediateRemote: true });
+    // Respaldar permanentemente en Google Sheets (Clientes_Sobre_Pedido) para que sobreviva a reinicios/despliegues
+    await saveClientOverridesToGoogleSheet(state).catch((err) =>
+      console.error('[client-overrides/:id] Error respaldando en Google Sheets:', err)
+    );
     res.json({
       success: true,
       clientOverrides: state.clientOverrides[clientId],
@@ -2200,7 +2318,11 @@ async function startServer() {
         removedRegularVisitsCount = before - state.visits.length;
       }
 
-      saveState(state);
+      saveState(state, { immediateRemote: true });
+      // Respaldar permanentemente en Google Sheets (Clientes_Sobre_Pedido) antes de responder
+      await saveClientOverridesToGoogleSheet(state).catch((err) =>
+        console.error('[on-demand/:clientId] Error respaldando en Google Sheets:', err)
+      );
 
       res.json({
         success: true,
