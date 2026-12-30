@@ -491,13 +491,15 @@
       "outputUnit": "kg",
       "isIndustryBase": false,
       "saborizantesSugeridos": [
-        { "name": "Mermelada Fresa", "per100Base": 10.0, "unit": "kg" },
+        { "name": "Mermelada Cereales", "per100Base": 10.0, "unit": "kg" },
         { "name": "Mermelada durazno", "per100Base": 10.0, "unit": "kg" },
-        { "name": "Mermelada Mango", "per100Base": 10.0, "unit": "kg" },
-        { "name": "Mermelada Zarzamora", "per100Base": 10.0, "unit": "kg" },
+        { "name": "Mermelada Fresa", "per100Base": 10.0, "unit": "kg" },
         { "name": "Mermelada Frutos Rojos", "per100Base": 10.0, "unit": "kg" },
+        { "name": "Mermelada Mango", "per100Base": 10.0, "unit": "kg" },
         { "name": "Mermelada mora azul", "per100Base": 10.0, "unit": "kg" },
-        { "name": "Mermelada Nuez", "per100Base": 10.0, "unit": "kg" }
+        { "name": "Mermelada Nuez", "per100Base": 10.0, "unit": "kg" },
+        { "name": "Mermelada Piña Coco", "per100Base": 10.0, "unit": "kg" },
+        { "name": "Mermelada Zarzamora", "per100Base": 10.0, "unit": "kg" }
       ],
       "notes": "Proceso 5 Momentos (LT-PRO-04): M1 Producción (60 °C mezclado → 70 °C homogeneización + RPM → 78 °C × 5 min pasteurización → 44 °C inoculación; solo Leche en Polvo, Mix yogurt, Cultivo y Natamicina) · M2 Fermentado hasta 24 h (c/2 h) · M3 Refrigerar ≤ 4 °C · M4 Especializar con 1ª merma · M5 Empacar 300 g / 500 g / 1 kg.",
       "ingredients": [

@@ -334,24 +334,16 @@ export const PIPELINE_FAMILIES: FamilyDefinition[] = [
     ],
     subtipos: [
       { id: 'yogurt_natural', nombre: 'Yogurt Natural', configCategories: ['All / Yogurt / Yogurt Litro', 'All / Yogurt / Yogurt medio', 'All / Yogurt / Yogurt trescientos'], skuKeywords: ['yogurt', 'natural'], permiteSabores: true },
-      { id: 'yogurt_fresa', nombre: 'Yogurt Fresa', configCategories: ['All / Yogurt / Yogurt Litro', 'All / Yogurt / Yogurt medio', 'All / Yogurt / Yogurt trescientos'], skuKeywords: ['yogurt', 'fresa'], permiteSabores: true },
+      { id: 'yogurt_cereales', nombre: 'Yogurt Cereales', configCategories: ['All / Yogurt / Yogurt Litro', 'All / Yogurt / Yogurt medio', 'All / Yogurt / Yogurt trescientos'], skuKeywords: ['yogurt', 'cereales'], permiteSabores: true },
       { id: 'yogurt_durazno', nombre: 'Yogurt Durazno', configCategories: ['All / Yogurt / Yogurt Litro', 'All / Yogurt / Yogurt medio', 'All / Yogurt / Yogurt trescientos'], skuKeywords: ['yogurt', 'durazno'], permiteSabores: true },
-      { id: 'yogurt_pina_coco', nombre: 'Yogurt Piña-Coco', configCategories: ['All / Yogurt / Yogurt Litro', 'All / Yogurt / Yogurt medio', 'All / Yogurt / Yogurt trescientos'], skuKeywords: ['yogurt', 'pina', 'piña', 'coco'], permiteSabores: true },
-      { id: 'yogurt_nuez', nombre: 'Yogurt Nuez', configCategories: ['All / Yogurt / Yogurt Litro', 'All / Yogurt / Yogurt medio', 'All / Yogurt / Yogurt trescientos'], skuKeywords: ['yogurt', 'nuez'], permiteSabores: true },
+      { id: 'yogurt_fresa', nombre: 'Yogurt Fresa', configCategories: ['All / Yogurt / Yogurt Litro', 'All / Yogurt / Yogurt medio', 'All / Yogurt / Yogurt trescientos'], skuKeywords: ['yogurt', 'fresa'], permiteSabores: true },
+      { id: 'yogurt_frutos_rojos', nombre: 'Yogurt Frutos Rojos', configCategories: ['All / Yogurt / Yogurt Litro', 'All / Yogurt / Yogurt medio', 'All / Yogurt / Yogurt trescientos'], skuKeywords: ['yogurt', 'frutos rojos'], permiteSabores: true },
       { id: 'yogurt_mango', nombre: 'Yogurt Mango', configCategories: ['All / Yogurt / Yogurt Litro', 'All / Yogurt / Yogurt medio', 'All / Yogurt / Yogurt trescientos'], skuKeywords: ['yogurt', 'mango'], permiteSabores: true },
-      { id: 'yogurt_guayaba', nombre: 'Yogurt Guayaba', configCategories: ['All / Yogurt / Yogurt Litro', 'All / Yogurt / Yogurt medio', 'All / Yogurt / Yogurt trescientos'], skuKeywords: ['yogurt', 'guayaba'], permiteSabores: true },
-      { id: 'yogurt_manzana', nombre: 'Yogurt Manzana', configCategories: ['All / Yogurt / Yogurt Litro', 'All / Yogurt / Yogurt medio', 'All / Yogurt / Yogurt trescientos'], skuKeywords: ['yogurt', 'manzana'], permiteSabores: true },
+      { id: 'yogurt_mora_azul', nombre: 'Yogurt Mora Azul', configCategories: ['All / Yogurt / Yogurt Litro', 'All / Yogurt / Yogurt medio', 'All / Yogurt / Yogurt trescientos'], skuKeywords: ['yogurt', 'mora azul'], permiteSabores: true },
+      { id: 'yogurt_nuez', nombre: 'Yogurt Nuez', configCategories: ['All / Yogurt / Yogurt Litro', 'All / Yogurt / Yogurt medio', 'All / Yogurt / Yogurt trescientos'], skuKeywords: ['yogurt', 'nuez'], permiteSabores: true },
+      { id: 'yogurt_pina_coco', nombre: 'Yogurt Piña Coco', configCategories: ['All / Yogurt / Yogurt Litro', 'All / Yogurt / Yogurt medio', 'All / Yogurt / Yogurt trescientos'], skuKeywords: ['yogurt', 'pina', 'piña', 'coco'], permiteSabores: true },
       { id: 'yogurt_zarzamora', nombre: 'Yogurt Zarzamora', configCategories: ['All / Yogurt / Yogurt Litro', 'All / Yogurt / Yogurt medio', 'All / Yogurt / Yogurt trescientos'], skuKeywords: ['yogurt', 'zarzamora'], permiteSabores: true },
-      { id: 'yogurt_arandano', nombre: 'Yogurt Arándano', configCategories: ['All / Yogurt / Yogurt Litro', 'All / Yogurt / Yogurt medio', 'All / Yogurt / Yogurt trescientos'], skuKeywords: ['yogurt', 'arandano', 'arándano'], permiteSabores: true },
-      { id: 'yogurt_cafe', nombre: 'Yogurt Café / Capuchino', configCategories: ['All / Yogurt / Yogurt Litro', 'All / Yogurt / Yogurt medio', 'All / Yogurt / Yogurt trescientos'], skuKeywords: ['yogurt', 'cafe', 'café'], permiteSabores: true },
-      { id: 'yogurt_maracuya', nombre: 'Yogurt Maracuyá', configCategories: ['All / Yogurt / Yogurt Litro', 'All / Yogurt / Yogurt medio', 'All / Yogurt / Yogurt trescientos'], skuKeywords: ['yogurt', 'maracuya', 'maracuyá'], permiteSabores: true },
-      { id: 'yogurt_frutos_rojos', nombre: 'Yogurt Frutos Rojos', configCategories: ['All / Yogurt / Yogurt Litro', 'All / Yogurt / Yogurt medio', 'All / Yogurt / Yogurt trescientos'], skuKeywords: ['yogurt', 'frutos'], permiteSabores: true },
-      { id: 'yogurt_limon', nombre: 'Yogurt Limón', configCategories: ['All / Yogurt / Yogurt Litro', 'All / Yogurt / Yogurt medio', 'All / Yogurt / Yogurt trescientos'], skuKeywords: ['yogurt', 'limon', 'limón'], permiteSabores: true },
-      { id: 'yogurt_naranja', nombre: 'Yogurt Naranja / Mandarina', configCategories: ['All / Yogurt / Yogurt Litro', 'All / Yogurt / Yogurt medio', 'All / Yogurt / Yogurt trescientos'], skuKeywords: ['yogurt', 'naranja'], permiteSabores: true },
-      { id: 'yogurt_ciruela', nombre: 'Yogurt Ciruela Pasa', configCategories: ['All / Yogurt / Yogurt Litro', 'All / Yogurt / Yogurt medio', 'All / Yogurt / Yogurt trescientos'], skuKeywords: ['yogurt', 'ciruela'], permiteSabores: true },
-      { id: 'yogurt_guanabana', nombre: 'Yogurt Guanábana', configCategories: ['All / Yogurt / Yogurt Litro', 'All / Yogurt / Yogurt medio', 'All / Yogurt / Yogurt trescientos'], skuKeywords: ['yogurt', 'guanabana', 'guanábana'], permiteSabores: true },
-      { id: 'yogurt_coco', nombre: 'Yogurt Coco', configCategories: ['All / Yogurt / Yogurt Litro', 'All / Yogurt / Yogurt medio', 'All / Yogurt / Yogurt trescientos'], skuKeywords: ['yogurt', 'coco'], permiteSabores: true },
-      { id: 'yogurt_otro_sabor', nombre: 'Yogurt Sin Azúcar / Griego / Otro', configCategories: ['All / Yogurt / Yogurt Litro', 'All / Yogurt / Yogurt medio', 'All / Yogurt / Yogurt trescientos'], skuKeywords: ['yogurt'], permiteSabores: true }
+      { id: 'yogurt_otro_sabor', nombre: 'Yogurt Otro Sabor (Especial)', configCategories: ['All / Yogurt / Yogurt Litro', 'All / Yogurt / Yogurt medio', 'All / Yogurt / Yogurt trescientos'], skuKeywords: ['yogurt'], permiteSabores: true }
     ]
   },
   {
