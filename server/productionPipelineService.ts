@@ -445,6 +445,14 @@ export interface HotCheeseProcessControl {
   procesoDiferenciador?: string;
 }
 
+export interface MeltedCheeseProcessControl {
+  acidezInicialD?: number;
+  phPuntoHilado?: number; // objetivo 5.1–5.3
+  tempFundidoC?: number;
+  // Registro constante de temperaturas durante el proceso (cuajado, cocción, hilado, enfriado)
+  tomasTemperatura?: CheeseTempReading[];
+}
+
 export interface PipelineLot {
   id: string;
   lote: string;
@@ -505,6 +513,7 @@ export interface PipelineLot {
   phDespues?: number;
   yogurtControl?: YogurtProcessControl;
   calientesControl?: HotCheeseProcessControl;
+  fundidosControl?: MeltedCheeseProcessControl;
 
   // Costos (preservando exactamente las fórmulas actuales)
   costoTotal: number;
@@ -965,6 +974,7 @@ export async function createPipelineBase(data: {
   phDespues?: number;
   yogurtControl?: YogurtProcessControl;
   calientesControl?: HotCheeseProcessControl;
+  fundidosControl?: MeltedCheeseProcessControl;
   insumos: { nombre: string; cantidad: number; loteOrigen?: string; origen?: string }[];
   notas?: string;
 }): Promise<{ success: boolean; message: string; lot?: PipelineLot }> {
@@ -1209,6 +1219,7 @@ export async function createPipelineBase(data: {
     phDespues: data.phDespues !== undefined && data.phDespues !== null ? Number(data.phDespues) : undefined,
     yogurtControl: data.yogurtControl,
     calientesControl: data.calientesControl,
+    fundidosControl: data.fundidosControl,
     costoTotal,
     costoUnitario,
     ajusteCrema,
@@ -1498,6 +1509,43 @@ export function updatePipelineCalientesControl(data: {
   return {
     success: true,
     message: `✅ Control de etapas y temperaturas actualizado en lote ${lot.lote}.`,
+    lot
+  };
+}
+
+// =========================================================================
+// ACTUALIZAR CONTROL DE QUESOS FUNDIDOS (pH ANTES/HILADO/DESPUÉS + REGISTRO CONSTANTE TEMP.)
+// Permite capturar tomas continuas de temperatura y pH antes/después durante el proceso (LT-PRO-06).
+// =========================================================================
+export function updatePipelineFundidosControl(data: {
+  lotId: string;
+  phAntes?: number;
+  phDespues?: number;
+  fundidosControl: MeltedCheeseProcessControl;
+  notas?: string;
+}): { success: boolean; message: string; lot?: PipelineLot } {
+  const lots = loadPipelineLots();
+  const lot = lots.find((l) => l.id === data.lotId || l.lote === data.lotId);
+  if (!lot) return { success: false, message: 'Lote de Quesos Fundidos no encontrado.' };
+
+  if (data.phAntes !== undefined && data.phAntes !== null && !Number.isNaN(Number(data.phAntes))) {
+    lot.phAntes = Number(data.phAntes);
+  }
+  if (data.phDespues !== undefined && data.phDespues !== null && !Number.isNaN(Number(data.phDespues))) {
+    lot.phDespues = Number(data.phDespues);
+  }
+  lot.fundidosControl = {
+    ...(lot.fundidosControl || {}),
+    ...(data.fundidosControl || {})
+  };
+  if (data.notas !== undefined && data.notas.trim()) {
+    lot.notas = data.notas.trim();
+  }
+
+  savePipelineLots(lots);
+  return {
+    success: true,
+    message: `✅ Control de pH y temperaturas actualizado en lote ${lot.lote}.`,
     lot
   };
 }

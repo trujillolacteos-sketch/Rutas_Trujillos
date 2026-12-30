@@ -208,6 +208,36 @@ export default function ProductionPipelineView({
   const [calModalPesoReposo, setCalModalPesoReposo] = useState('');
   const [calModalTomas, setCalModalTomas] = useState<{ toma: number; fecha: string; hora: string; tempC: string; etapa: string }[]>(makeEmptyCalTomas);
 
+  // Control Quesos Fundidos (LT-PRO-06): pH antes/hilado/después + registro constante de temperaturas + Modal
+  const FUNDIDOS_DEFAULT_STAGES = [
+    'Recepción / inicio',
+    'Cuajado',
+    'Cocción / agitado',
+    'Acidif. / reposo',
+    'Agua / fundido',
+    'Pasta / hilado',
+    'Enfriado / agua fría',
+    'Cámara / salida'
+  ];
+  const makeEmptyFundTomas = () =>
+    FUNDIDOS_DEFAULT_STAGES.slice(0, 6).map((etapa, i) => ({
+      toma: i + 1,
+      fecha: todayStr,
+      hora: '',
+      tempC: '',
+      etapa
+    }));
+  const [fundPhHilado, setFundPhHilado] = useState('');
+  const [fundTempFundido, setFundTempFundido] = useState('');
+  const [fundTomas, setFundTomas] = useState<{ toma: number; fecha: string; hora: string; tempC: string; etapa: string }[]>(makeEmptyFundTomas);
+
+  const [fundModalLot, setFundModalLot] = useState<any>(null);
+  const [fundModalPhAntes, setFundModalPhAntes] = useState('');
+  const [fundModalPhHilado, setFundModalPhHilado] = useState('');
+  const [fundModalPhDespues, setFundModalPhDespues] = useState('');
+  const [fundModalTempFundido, setFundModalTempFundido] = useState('');
+  const [fundModalTomas, setFundModalTomas] = useState<{ toma: number; fecha: string; hora: string; tempC: string; etapa: string }[]>(makeEmptyFundTomas);
+
   // Etapa 4 Especialización (Maduración)
   const [espFechaHoraIni, setEspFechaHoraIni] = useState('');
   const [espFechaHoraFin, setEspFechaHoraFin] = useState('');
@@ -926,6 +956,24 @@ export default function ProductionPipelineView({
             }
           : undefined;
 
+      const fundidosControlPayload =
+        baseFamilia === 'fundidos'
+          ? {
+              acidezInicialD: baseAcidez ? Number(baseAcidez) || undefined : undefined,
+              phPuntoHilado: fundPhHilado ? Number(fundPhHilado) : undefined,
+              tempFundidoC: fundTempFundido ? Number(fundTempFundido) : undefined,
+              tomasTemperatura: fundTomas
+                .filter((t) => t.hora.trim() || t.tempC.trim())
+                .map((t, idx) => ({
+                  toma: idx + 1,
+                  fecha: t.fecha || undefined,
+                  hora: t.hora || undefined,
+                  tempC: t.tempC ? Number(t.tempC) : undefined,
+                  etapa: t.etapa.trim() || undefined
+                }))
+            }
+          : undefined;
+
       const res = await apiFetch('/api/production/pipeline/base', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -955,6 +1003,7 @@ export default function ProductionPipelineView({
           phDespues: basePhDespues ? Number(basePhDespues) : undefined,
           yogurtControl: yogurtControlPayload,
           calientesControl: calientesControlPayload,
+          fundidosControl: fundidosControlPayload,
           insumos: insumosClean,
           notas: notasFinal
         })
@@ -994,6 +1043,9 @@ export default function ProductionPipelineView({
         setCalReposoIni('');
         setCalReposoFin('');
         setCalTomas(makeEmptyCalTomas());
+        setFundPhHilado('');
+        setFundTempFundido('');
+        setFundTomas(makeEmptyFundTomas());
         await loadAllData();
       } else {
         setFeedback({ type: 'error', text: data.message || 'Error guardando lote base.' });
@@ -1135,6 +1187,71 @@ export default function ProductionPipelineView({
         await loadAllData();
       } else {
         setFeedback({ type: 'error', text: data.message || 'Error actualizando control de Quesos Calientes.' });
+      }
+    } catch (err: any) {
+      setFeedback({ type: 'error', text: err.message });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const openFundidosControlModal = (lot: any) => {
+    const fc = lot.fundidosControl || {};
+    const existing = Array.isArray(fc.tomasTemperatura) ? fc.tomasTemperatura : [];
+    const totalRows = Math.max(8, existing.length);
+    const rows = Array.from({ length: totalRows }, (_, i) => {
+      const found = existing[i];
+      return {
+        toma: i + 1,
+        fecha: found?.fecha || lot.fecha || todayStr,
+        hora: found?.hora || '',
+        tempC: found?.tempC !== undefined ? String(found.tempC) : '',
+        etapa: found?.etapa || FUNDIDOS_DEFAULT_STAGES[i] || `Toma #${i + 1}`
+      };
+    });
+    setFundModalLot(lot);
+    setFundModalPhAntes(lot.phAntes !== undefined ? String(lot.phAntes) : '');
+    setFundModalPhHilado(fc.phPuntoHilado !== undefined ? String(fc.phPuntoHilado) : '');
+    setFundModalPhDespues(lot.phDespues !== undefined ? String(lot.phDespues) : '');
+    setFundModalTempFundido(fc.tempFundidoC !== undefined ? String(fc.tempFundidoC) : '');
+    setFundModalTomas(rows);
+  };
+
+  const handleSaveFundidosControl = async () => {
+    if (!fundModalLot) return;
+    setSaving(true);
+    try {
+      const tomasClean = fundModalTomas
+        .filter((t) => t.hora.trim() || t.tempC.trim())
+        .map((t, idx) => ({
+          toma: idx + 1,
+          fecha: t.fecha || undefined,
+          hora: t.hora || undefined,
+          tempC: t.tempC ? Number(t.tempC) : undefined,
+          etapa: t.etapa.trim() || undefined
+        }));
+      const res = await apiFetch('/api/production/pipeline/fundidos-control', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          lotId: fundModalLot.id,
+          phAntes: fundModalPhAntes ? Number(fundModalPhAntes) : undefined,
+          phDespues: fundModalPhDespues ? Number(fundModalPhDespues) : undefined,
+          fundidosControl: {
+            ...(fundModalLot.fundidosControl || {}),
+            phPuntoHilado: fundModalPhHilado ? Number(fundModalPhHilado) : undefined,
+            tempFundidoC: fundModalTempFundido ? Number(fundModalTempFundido) : undefined,
+            tomasTemperatura: tomasClean
+          }
+        })
+      });
+      const data = await res.json();
+      if (data.success) {
+        setFeedback({ type: 'success', text: data.message });
+        setFundModalLot(null);
+        await loadAllData();
+      } else {
+        setFeedback({ type: 'error', text: data.message || 'Error actualizando control de Quesos Fundidos.' });
       }
     } catch (err: any) {
       setFeedback({ type: 'error', text: err.message });
@@ -2587,6 +2704,152 @@ export default function ProductionPipelineView({
                   </div>
                 )}
 
+                {/* Control de pH (antes/hilado/después) y Registro Constante de Temperaturas en Quesos Fundidos (LT-PRO-06 Rev. 02) */}
+                {baseFamilia === 'fundidos' && (
+                  <div className="p-3.5 rounded-2xl bg-rose-50/70 border border-rose-200 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-1">
+                      <span className="text-xs font-black text-rose-950">
+                        Quesos Fundidos · pH Antes / Hilado / Después y Registro Constante de Temperaturas (LT-PRO-06)
+                      </span>
+                      <span className="text-[10px] font-bold text-rose-700">
+                        Oaxaca · Mozzarella · Asadero · Pizzero
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-700 mb-0.5">Acidez inicial (°D)</label>
+                        <input
+                          type="number"
+                          step="0.1"
+                          value={baseAcidez}
+                          onChange={(e) => setBaseAcidez(e.target.value)}
+                          placeholder="Ej. 16.5"
+                          className="w-full px-2 py-1.5 border border-rose-200 rounded-lg text-xs bg-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold text-rose-950 mb-0.5">pH antes del proceso</label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          value={basePhAntes}
+                          onChange={(e) => setBasePhAntes(e.target.value)}
+                          placeholder="Ej. 6.65"
+                          className="w-full px-2 py-1.5 border border-rose-300 rounded-lg text-xs bg-white font-bold"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold text-rose-900 mb-0.5">pH punto hilado</label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          value={fundPhHilado}
+                          onChange={(e) => setFundPhHilado(e.target.value)}
+                          placeholder="5.1–5.3"
+                          className="w-full px-2 py-1.5 border border-rose-300 rounded-lg text-xs bg-white font-bold"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold text-rose-950 mb-0.5">pH después proceso</label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          value={basePhDespues}
+                          onChange={(e) => setBasePhDespues(e.target.value)}
+                          placeholder="Ej. 5.20"
+                          className="w-full px-2 py-1.5 border border-rose-300 rounded-lg text-xs bg-white font-bold"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-700 mb-0.5">Temp. fundido (°C)</label>
+                        <input
+                          type="number"
+                          step="0.1"
+                          value={fundTempFundido}
+                          onChange={(e) => setFundTempFundido(e.target.value)}
+                          placeholder="Ej. 78"
+                          className="w-full px-2 py-1.5 border border-rose-200 rounded-lg text-xs bg-white font-semibold"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10px] font-black text-rose-950">
+                          Registro Constante de Temperaturas (puedes seguir agregando lecturas después desde la tarjeta del lote):
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setFundTomas((prev) => [
+                              ...prev,
+                              {
+                                toma: prev.length + 1,
+                                fecha: baseFecha || todayStr,
+                                hora: '',
+                                tempC: '',
+                                etapa: FUNDIDOS_DEFAULT_STAGES[prev.length] || `Toma #${prev.length + 1}`
+                              }
+                            ])
+                          }
+                          className="px-2 py-0.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-bold flex items-center gap-0.5 shrink-0"
+                        >
+                          <Plus className="w-3 h-3" /> Toma
+                        </button>
+                      </div>
+                      <div className="space-y-1">
+                        {fundTomas.map((t, idx) => (
+                          <div key={idx} className="grid grid-cols-12 gap-1 items-center">
+                            <span className="col-span-1 text-[10px] font-black text-rose-900 text-center">#{idx + 1}</span>
+                            <input
+                              type="time"
+                              value={t.hora}
+                              onChange={(e) => {
+                                const next = [...fundTomas];
+                                next[idx] = { ...next[idx], hora: e.target.value };
+                                setFundTomas(next);
+                              }}
+                              className="col-span-3 px-1.5 py-1 border border-rose-200 rounded-lg text-[11px] bg-white"
+                            />
+                            <input
+                              type="number"
+                              step="0.1"
+                              value={t.tempC}
+                              onChange={(e) => {
+                                const next = [...fundTomas];
+                                next[idx] = { ...next[idx], tempC: e.target.value };
+                                setFundTomas(next);
+                              }}
+                              placeholder="°C"
+                              className="col-span-2 px-1.5 py-1 border border-rose-300 rounded-lg text-xs font-bold bg-white"
+                            />
+                            <input
+                              type="text"
+                              value={t.etapa}
+                              onChange={(e) => {
+                                const next = [...fundTomas];
+                                next[idx] = { ...next[idx], etapa: e.target.value };
+                                setFundTomas(next);
+                              }}
+                              placeholder="Etapa / Punto"
+                              className="col-span-5 px-1.5 py-1 border border-rose-200 rounded-lg text-[11px] bg-white"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => setFundTomas(fundTomas.filter((_, i) => i !== idx))}
+                              className="col-span-1 p-1 text-rose-500 hover:bg-rose-100 rounded-lg flex justify-center"
+                              title="Quitar toma"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
                 {/* Nota operativa línea Crema (LT-PRO-02 Rev. 05) + Control de pH antes y después */}
                 {baseFamilia === 'crema' && (
                   <div className="p-3 rounded-2xl bg-amber-50/80 border border-amber-200 space-y-2">
@@ -3243,6 +3506,41 @@ export default function ProductionPipelineView({
                               className="w-full py-1.5 bg-orange-600 hover:bg-orange-700 text-white rounded-xl text-[11px] font-bold"
                             >
                               Tiempos / 6 Temp. / Prensa / Reposo
+                            </button>
+                          </div>
+                        )}
+                        {lot.familia === 'fundidos' && (
+                          <div className="space-y-1.5">
+                            <div className="flex flex-wrap gap-1 text-[10px] font-bold">
+                              <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-900">
+                                Temp.: {(lot.fundidosControl?.tomasTemperatura || []).length} tomas
+                              </span>
+                              <span
+                                className={`px-2 py-0.5 rounded-full ${
+                                  lot.phAntes !== undefined ? 'bg-amber-100 text-amber-900' : 'bg-slate-100 text-slate-600'
+                                }`}
+                              >
+                                pH ini: {lot.phAntes !== undefined ? lot.phAntes : 'Pend.'}
+                              </span>
+                              {lot.fundidosControl?.phPuntoHilado !== undefined && (
+                                <span className="px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-900">
+                                  Hilado: {lot.fundidosControl.phPuntoHilado}
+                                </span>
+                              )}
+                              <span
+                                className={`px-2 py-0.5 rounded-full ${
+                                  lot.phDespues !== undefined ? 'bg-emerald-100 text-emerald-900' : 'bg-slate-100 text-slate-600'
+                                }`}
+                              >
+                                pH fin: {lot.phDespues !== undefined ? lot.phDespues : 'Pend.'}
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => openFundidosControlModal(lot)}
+                              className="w-full py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-[11px] font-bold"
+                            >
+                              Registrar Temperaturas / pH Fundidos
                             </button>
                           </div>
                         )}
@@ -4584,6 +4882,161 @@ export default function ProductionPipelineView({
                 className="flex-1 py-2.5 bg-orange-600 hover:bg-orange-700 disabled:opacity-50 text-white rounded-xl text-xs font-black"
               >
                 {saving ? 'Guardando...' : 'Guardar Control Quesos Calientes'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Control Quesos Fundidos — pH Antes/Hilado/Después y Registro Constante de Temperaturas (LT-PRO-06) */}
+      {fundModalLot && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-2xl w-full max-h-[90vh] overflow-y-auto p-6 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between">
+              <div>
+                <h4 className="font-black text-slate-900">Quesos Fundidos · pH y Registro Constante de Temperaturas (LT-PRO-06)</h4>
+                <p className="text-xs text-slate-500">
+                  Lote <b className="font-mono text-rose-900">{fundModalLot.lote}</b> · Actualiza pH antes/después del proceso y agrega lecturas de temperatura en curso.
+                </p>
+              </div>
+              <button onClick={() => setFundModalLot(null)} className="p-1 text-slate-400 hover:text-slate-700">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-3.5 rounded-2xl bg-rose-50/70 border border-rose-200 grid grid-cols-2 sm:grid-cols-4 gap-2">
+              <div>
+                <label className="block text-[10px] font-bold text-rose-950 mb-0.5">pH antes del proceso</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  value={fundModalPhAntes}
+                  onChange={(e) => setFundModalPhAntes(e.target.value)}
+                  placeholder="Ej. 6.65"
+                  className="w-full px-2 py-1.5 border border-rose-300 rounded-lg text-xs font-bold bg-white"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold text-rose-900 mb-0.5">pH punto hilado (5.1–5.3)</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  value={fundModalPhHilado}
+                  onChange={(e) => setFundModalPhHilado(e.target.value)}
+                  placeholder="Ej. 5.20"
+                  className="w-full px-2 py-1.5 border border-rose-300 rounded-lg text-xs font-bold bg-white"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold text-rose-950 mb-0.5">pH después del proceso</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  value={fundModalPhDespues}
+                  onChange={(e) => setFundModalPhDespues(e.target.value)}
+                  placeholder="Ej. 5.20"
+                  className="w-full px-2 py-1.5 border border-rose-300 rounded-lg text-xs font-bold bg-white"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold text-slate-700 mb-0.5">Temp. fundido (°C)</label>
+                <input
+                  type="number"
+                  step="0.1"
+                  value={fundModalTempFundido}
+                  onChange={(e) => setFundModalTempFundido(e.target.value)}
+                  placeholder="Ej. 78"
+                  className="w-full px-2 py-1.5 border border-rose-200 rounded-lg text-xs font-bold bg-white"
+                />
+              </div>
+            </div>
+
+            <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-black text-slate-800">Tomas Continuas de Temperatura</span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setFundModalTomas((prev) => [
+                      ...prev,
+                      {
+                        toma: prev.length + 1,
+                        fecha: fundModalLot.fecha || todayStr,
+                        hora: '',
+                        tempC: '',
+                        etapa: FUNDIDOS_DEFAULT_STAGES[prev.length] || `Toma #${prev.length + 1}`
+                      }
+                    ])
+                  }
+                  className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold flex items-center gap-1"
+                >
+                  <Plus className="w-3 h-3" /> + Agregar toma
+                </button>
+              </div>
+              <div className="space-y-1.5 max-h-60 overflow-y-auto pr-1">
+                {fundModalTomas.map((t, idx) => (
+                  <div key={idx} className="grid grid-cols-12 gap-1.5 items-center">
+                    <span className="col-span-1 text-xs font-black text-rose-900 text-center">#{idx + 1}</span>
+                    <input
+                      type="time"
+                      value={t.hora}
+                      onChange={(e) => {
+                        const next = [...fundModalTomas];
+                        next[idx] = { ...next[idx], hora: e.target.value };
+                        setFundModalTomas(next);
+                      }}
+                      className="col-span-3 px-2 py-1 border border-slate-300 rounded-lg text-xs bg-white"
+                    />
+                    <input
+                      type="number"
+                      step="0.1"
+                      value={t.tempC}
+                      onChange={(e) => {
+                        const next = [...fundModalTomas];
+                        next[idx] = { ...next[idx], tempC: e.target.value };
+                        setFundModalTomas(next);
+                      }}
+                      placeholder="°C"
+                      className="col-span-2 px-2 py-1 border border-rose-300 rounded-lg text-xs font-bold bg-white"
+                    />
+                    <input
+                      type="text"
+                      value={t.etapa}
+                      onChange={(e) => {
+                        const next = [...fundModalTomas];
+                        next[idx] = { ...next[idx], etapa: e.target.value };
+                        setFundModalTomas(next);
+                      }}
+                      placeholder="Etapa / Punto"
+                      className="col-span-5 px-2 py-1 border border-slate-300 rounded-lg text-xs bg-white"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setFundModalTomas(fundModalTomas.filter((_, i) => i !== idx))}
+                      className="col-span-1 p-1 text-rose-500 hover:bg-rose-50 rounded-lg flex justify-center"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setFundModalLot(null)}
+                className="flex-1 py-2.5 bg-slate-100 text-slate-700 rounded-xl text-xs font-bold"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={handleSaveFundidosControl}
+                disabled={saving}
+                className="flex-1 py-2.5 bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white rounded-xl text-xs font-black"
+              >
+                {saving ? 'Guardando...' : 'Guardar Control Fundidos'}
               </button>
             </div>
           </div>
