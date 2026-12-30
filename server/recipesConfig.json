@@ -218,9 +218,10 @@
       "saborizantesSugeridos": [
         { "name": "Chipotle", "per100Base": 0.88, "unit": "kg" },
         { "name": "Jalapeño", "per100Base": 0.38, "unit": "kg" },
-        { "name": "Jamón", "per100Base": 0.33, "unit": "kg" }
+        { "name": "Jamón", "per100Base": 0.33, "unit": "kg" },
+        { "name": "Chiltepín", "per100Base": 0.25, "unit": "kg" }
       ],
-      "notes": "Receta estándar (73 lotes 2026 + 119 lotes 2025). Leche en polvo 1% y saborizantes opcionales.",
+      "notes": "Receta estándar (73 lotes 2026 + 119 lotes 2025). Adobera Natural (sin duplicado Morral), De Fundir y variantes saborizadas (Chipotle, Jalapeño/Jamón, Chiltepín). Incluye pH antes y después del proceso.",
       "ingredients": [
         { "name": "Leche en Polvo", "aliases": ["Leche en polvo"], "per100Base": 1.0, "unit": "kg", "required": false, "optionalGroup": "leche_polvo", "notes": "Opcional (+1%) para pedidos específicos" },
         { "name": "Dioxido", "aliases": ["Dióxido"], "per100Base": 0.05, "unit": "kg", "required": true, "minPer100": 0.04, "maxPer100": 0.06 },

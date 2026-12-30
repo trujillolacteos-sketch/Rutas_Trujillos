@@ -140,6 +140,19 @@
       "provider": "General"
     },
     {
+      "name": "Chiltepín",
+      "unitCost": 0,
+      "isIngredient": false,
+      "applicableCategories": [
+        "All / Quesos / Adobera",
+        "All / Adobera",
+        "All / Quesos / Fresco",
+        "All / Quesos / Panela",
+        "All / Quesos / Ranchero"
+      ],
+      "provider": "General"
+    },
+    {
       "name": "Citrato",
       "unitCost": 32,
       "isIngredient": true,

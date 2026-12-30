@@ -50,7 +50,7 @@ const STANDARD_INSUMOS_LIST = [
   'Sorbato', 'Benzoato', 'Citrato', 'Natamicina', 'Estabilizante',
   'Núcleo', 'Grasa Vegetal', 'Sabino', 'Inagel', 'Dióxido', 'Agua purificada',
   'Mix yogurt', 'P. Titanium', 'Sabor', 'Fáxil', 'Azucar', 'Cultivo', 'Mermelada', 'Chipotle',
-  'Jalapeño', 'Habanero', 'Jamón', 'Cebolla', 'Colorante'
+  'Chiltepín', 'Jalapeño', 'Habanero', 'Jamón', 'Cebolla', 'Colorante'
 ];
 
 const RANCHO_PRESETS = ['Rancho La Estrella', 'Compra Externa (Otro Rancho)'];
@@ -2544,6 +2544,49 @@ export default function ProductionPipelineView({
                   </div>
                 </div>
 
+                {/* Control de pH y Acidez Inicial en Quesos Fríos (LT-PRO-05 Rev. 02) */}
+                {baseFamilia === 'frios' && (
+                  <div className="p-3 rounded-2xl bg-sky-50/80 border border-sky-200 space-y-2">
+                    <div className="text-[11px] font-black text-sky-950">
+                      Quesos Fríos (Panela · Fresco · Ranchero · Adobera Natural / Saborizada) — Control de pH (LT-PRO-05)
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <div>
+                        <label className="block text-[10px] font-bold text-slate-700 mb-0.5">Acidez inicial (°D)</label>
+                        <input
+                          type="text"
+                          value={baseAcidez}
+                          onChange={(e) => setBaseAcidez(e.target.value)}
+                          placeholder="Ej. 16.5 °D"
+                          className="w-full px-2.5 py-1.5 border border-sky-200 rounded-xl text-xs bg-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold text-sky-950 mb-0.5">pH antes del proceso</label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          value={basePhAntes}
+                          onChange={(e) => setBasePhAntes(e.target.value)}
+                          placeholder="Ej. 6.65"
+                          className="w-full px-2.5 py-1.5 border border-sky-300 rounded-xl text-xs bg-white font-semibold"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold text-sky-950 mb-0.5">pH después del proceso</label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          value={basePhDespues}
+                          onChange={(e) => setBasePhDespues(e.target.value)}
+                          placeholder="Ej. 6.50"
+                          className="w-full px-2.5 py-1.5 border border-sky-300 rounded-xl text-xs bg-white font-semibold"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
+
                 {/* Nota operativa línea Crema (LT-PRO-02 Rev. 05) + Control de pH antes y después */}
                 {baseFamilia === 'crema' && (
                   <div className="p-3 rounded-2xl bg-amber-50/80 border border-amber-200 space-y-2">
@@ -3313,6 +3356,30 @@ export default function ProductionPipelineView({
                     </select>
                   </div>
                 </div>
+
+                {selectedEspParent?.familia === 'frios' && (
+                  <div className="p-3 rounded-2xl bg-sky-50/70 border border-sky-200 space-y-1.5">
+                    <div className="text-xs font-black text-sky-950">
+                      Variante rápida Quesos Fríos / Adobera (sin duplicado Morral · incluye Chiltepín):
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {['Natural', 'De Fundir', 'Chipotle', 'Jalapeño y Jamón', 'Chiltepín'].map((v) => (
+                        <button
+                          key={v}
+                          type="button"
+                          onClick={() => setEspSabor(v)}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition ${
+                            espSabor === v
+                              ? 'bg-sky-600 text-white border-sky-600'
+                              : 'bg-white text-sky-900 border-sky-200 hover:bg-sky-100'
+                          }`}
+                        >
+                          {v}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 {selectedEspParent?.familia === 'calientes' && (
                   <div className="p-3 rounded-2xl bg-orange-50/70 border border-orange-200 space-y-2">
