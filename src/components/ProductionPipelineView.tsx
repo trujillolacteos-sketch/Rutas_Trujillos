@@ -121,6 +121,8 @@ export default function ProductionPipelineView({
   const [descCremaKg, setDescCremaKg] = useState('');
   const [descTermoIni, setDescTermoIni] = useState('');
   const [descTermoFin, setDescTermoFin] = useState('');
+  const [descPhAntes, setDescPhAntes] = useState('');
+  const [descPhDespues, setDescPhDespues] = useState('');
   const [descNotas, setDescNotas] = useState('');
 
   // ==========================
@@ -143,6 +145,8 @@ export default function ProductionPipelineView({
   const [baseSuero, setBaseSuero] = useState('');
   const [baseMerma, setBaseMerma] = useState('');
   const [baseAcidez, setBaseAcidez] = useState('');
+  const [basePhAntes, setBasePhAntes] = useState('');
+  const [basePhDespues, setBasePhDespues] = useState('');
   const [baseInsumos, setBaseInsumos] = useState<{ nombre: string; cantidad: string; loteOrigen: string; origen: string }[]>([
     { nombre: 'Cloruro de Calcio', cantidad: '', loteOrigen: '', origen: 'TASSA' },
     { nombre: 'Cuajo', cantidad: '', loteOrigen: '', origen: 'TASSA' },
@@ -160,6 +164,7 @@ export default function ProductionPipelineView({
   const [yogAcidezD, setYogAcidezD] = useState('');
   const [yogTempLlegada, setYogTempLlegada] = useState('');
   const [yogHora60, setYogHora60] = useState('');
+  const [yogHora70, setYogHora70] = useState('');
   const [yogTempHomo, setYogTempHomo] = useState('70');
   const [yogRpmHomo, setYogRpmHomo] = useState('');
   const [yogHoraPastIni, setYogHoraPastIni] = useState('');
@@ -721,6 +726,8 @@ export default function ProductionPipelineView({
           cremaNaturalKg: Number(descCremaKg) || 0,
           termoInicial: descTermoIni ? Number(descTermoIni) : undefined,
           termoCierre: descTermoFin ? Number(descTermoFin) : undefined,
+          phAntes: descPhAntes ? Number(descPhAntes) : undefined,
+          phDespues: descPhDespues ? Number(descPhDespues) : undefined,
           notas: notasFinal
         })
       });
@@ -732,6 +739,8 @@ export default function ProductionPipelineView({
         setDescEnteraLts('');
         setDescDescremadaLts('');
         setDescCremaKg('');
+        setDescPhAntes('');
+        setDescPhDespues('');
         setDescNotas('');
         setDescAlertReason('');
         await loadAllData();
@@ -799,6 +808,7 @@ export default function ProductionPipelineView({
               acidezD: yogAcidezD ? Number(yogAcidezD) : undefined,
               tempLlegadaC: yogTempLlegada ? Number(yogTempLlegada) : undefined,
               hora60C: yogHora60 || undefined,
+              hora70C: yogHora70 || undefined,
               tempHomogeneizacionC: yogTempHomo ? Number(yogTempHomo) : undefined,
               rpmHomogeneizacion: yogRpmHomo ? Number(yogRpmHomo) : undefined,
               horaPasteurizacionInicio: yogHoraPastIni || undefined,
@@ -829,6 +839,8 @@ export default function ProductionPipelineView({
           sueroObtenido: Number(baseSuero) || 0,
           merma: Number(baseMerma) || 0,
           acidezNota: baseAcidez || (baseFamilia === 'yogurt' && yogAcidezD ? `${yogAcidezD} °D` : ''),
+          phAntes: basePhAntes ? Number(basePhAntes) : undefined,
+          phDespues: basePhDespues ? Number(basePhDespues) : undefined,
           yogurtControl: yogurtControlPayload,
           insumos: insumosClean,
           notas: notasFinal
@@ -846,12 +858,15 @@ export default function ProductionPipelineView({
         setBaseSuero('');
         setBaseMerma('');
         setBaseAcidez('');
+        setBasePhAntes('');
+        setBasePhDespues('');
         setBaseNotas('');
         setBaseAlertReason('');
         setYogHoraRec('');
         setYogAcidezD('');
         setYogTempLlegada('');
         setYogHora60('');
+        setYogHora70('');
         setYogRpmHomo('');
         setYogHoraPastIni('');
         setYogHoraPastFin('');
@@ -1748,9 +1763,9 @@ export default function ProductionPipelineView({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                   <div>
-                    <label className="block text-xs font-bold text-slate-600 mb-1">Termo Inicial (opcional)</label>
+                    <label className="block text-xs font-bold text-slate-600 mb-1">Termo Inicial (opc.)</label>
                     <input
                       type="number"
                       step="0.1"
@@ -1760,13 +1775,35 @@ export default function ProductionPipelineView({
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-bold text-slate-600 mb-1">Termo Cierre (opcional)</label>
+                    <label className="block text-xs font-bold text-slate-600 mb-1">Termo Cierre (opc.)</label>
                     <input
                       type="number"
                       step="0.1"
                       value={descTermoFin}
                       onChange={(e) => setDescTermoFin(e.target.value)}
                       className="w-full px-3 py-2 border border-slate-200 rounded-xl text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-sky-900 mb-1">pH antes proceso</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      value={descPhAntes}
+                      onChange={(e) => setDescPhAntes(e.target.value)}
+                      placeholder="Ej. 6.65"
+                      className="w-full px-3 py-2 border border-sky-200 rounded-xl text-sm bg-sky-50/40 font-semibold"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-sky-900 mb-1">pH después proceso</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      value={descPhDespues}
+                      onChange={(e) => setDescPhDespues(e.target.value)}
+                      placeholder="Ej. 6.60"
+                      className="w-full px-3 py-2 border border-sky-200 rounded-xl text-sm bg-sky-50/40 font-semibold"
                     />
                   </div>
                 </div>
@@ -2303,13 +2340,39 @@ export default function ProductionPipelineView({
                   </div>
                 </div>
 
-                {/* Nota operativa línea Crema (LT-PRO-02 Rev. 03) */}
+                {/* Nota operativa línea Crema (LT-PRO-02 Rev. 05) + Control de pH antes y después */}
                 {baseFamilia === 'crema' && (
-                  <div className="px-3.5 py-2.5 rounded-2xl bg-amber-50/80 border border-amber-200 text-[11px] text-amber-950 flex flex-wrap items-center gap-x-2 gap-y-1">
-                    <span className="font-black text-amber-900">Regla LT-PRO-02:</span>
-                    <span>
-                      Divide el <b>Lote Crema Natural (Padre)</b> por botes (~80 kg). <b>Sin sorbato</b> · <b>Agua purificada</b> es opcional (solo si queda muy gruesa) · <b>Etiqueta y empaques</b> se calculan automáticamente en el costo final de <b>Fase Empaque</b>.
-                    </span>
+                  <div className="p-3 rounded-2xl bg-amber-50/80 border border-amber-200 space-y-2">
+                    <div className="text-[11px] text-amber-950 flex flex-wrap items-center gap-x-2 gap-y-1">
+                      <span className="font-black text-amber-900">Regla LT-PRO-02:</span>
+                      <span>
+                        Divide el <b>Lote Crema Natural (Padre)</b> por botes (~80 kg). <b>Sin sorbato</b> · <b>Agua purificada</b> es opcional (solo si queda muy gruesa) · <b>Etiqueta y empaques</b> se calculan automáticamente en el costo final de <b>Fase Empaque</b>.
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2.5 pt-1">
+                      <div>
+                        <label className="block text-[11px] font-bold text-amber-950 mb-0.5">pH antes del proceso</label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          value={basePhAntes}
+                          onChange={(e) => setBasePhAntes(e.target.value)}
+                          placeholder="Ej. 6.60"
+                          className="w-full px-2.5 py-1.5 border border-amber-300 rounded-xl text-xs bg-white font-semibold"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-bold text-amber-950 mb-0.5">pH después del proceso</label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          value={basePhDespues}
+                          onChange={(e) => setBasePhDespues(e.target.value)}
+                          placeholder="Ej. 6.55"
+                          className="w-full px-2.5 py-1.5 border border-amber-300 rounded-xl text-xs bg-white font-semibold"
+                        />
+                      </div>
+                    </div>
                   </div>
                 )}
 
@@ -2435,7 +2498,7 @@ export default function ProductionPipelineView({
                       </span>
                     </div>
 
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
                       <div>
                         <label className="block text-[10px] font-bold text-slate-600 mb-0.5">Hora recepción</label>
                         <input
@@ -2468,11 +2531,20 @@ export default function ProductionPipelineView({
                         />
                       </div>
                       <div>
-                        <label className="block text-[10px] font-bold text-purple-900 mb-0.5">Hora llegada 60 °C (Mezcla)</label>
+                        <label className="block text-[10px] font-bold text-purple-900 mb-0.5">Calent./Mezcla 60 °C</label>
                         <input
                           type="time"
                           value={yogHora60}
                           onChange={(e) => setYogHora60(e.target.value)}
+                          className="w-full px-2 py-1.5 border border-purple-300 rounded-lg text-xs bg-white font-semibold"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold text-purple-900 mb-0.5">Calent./Mezcla 70 °C</label>
+                        <input
+                          type="time"
+                          value={yogHora70}
+                          onChange={(e) => setYogHora70(e.target.value)}
                           className="w-full px-2 py-1.5 border border-purple-300 rounded-lg text-xs bg-white font-semibold"
                         />
                       </div>

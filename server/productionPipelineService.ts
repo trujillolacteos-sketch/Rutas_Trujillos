@@ -403,6 +403,7 @@ export interface YogurtProcessControl {
   acidezD?: number;
   tempLlegadaC?: number;
   hora60C?: string;
+  hora70C?: string;
   tempHomogeneizacionC?: number; // objetivo 70 °C
   rpmHomogeneizacion?: number;
   horaPasteurizacionInicio?: string; // 78 °C x 5 min
@@ -476,6 +477,8 @@ export interface PipelineLot {
   kgPostDesuerado?: number;
   fechaDesuerado?: string;
   acidezNota?: string;
+  phAntes?: number;
+  phDespues?: number;
   yogurtControl?: YogurtProcessControl;
 
   // Costos (preservando exactamente las fórmulas actuales)
@@ -742,6 +745,8 @@ export async function createPipelineDescremado(data: {
   cremaNaturalKg: number;
   termoInicial?: number;
   termoCierre?: number;
+  phAntes?: number;
+  phDespues?: number;
   insumos?: { nombre: string; cantidad: number; loteOrigen?: string; origen?: string }[];
   notas?: string;
 }): Promise<{ success: boolean; message: string; lot?: PipelineLot }> {
@@ -858,6 +863,8 @@ export async function createPipelineDescremado(data: {
     rancho,
     horaInicio: data.horaInicio,
     horaFin: data.horaFin,
+    phAntes: data.phAntes !== undefined && data.phAntes !== null ? Number(data.phAntes) : undefined,
+    phDespues: data.phDespues !== undefined && data.phDespues !== null ? Number(data.phDespues) : undefined,
     unidad: 'lt',
     cantidadInicial: lecheEnteraLitros,
     saldoDisponible: lecheDescremadaLitros + cremaNaturalKg,
@@ -929,6 +936,8 @@ export async function createPipelineBase(data: {
   sueroObtenido?: number;
   merma?: number;
   acidezNota?: string;
+  phAntes?: number;
+  phDespues?: number;
   yogurtControl?: YogurtProcessControl;
   insumos: { nombre: string; cantidad: number; loteOrigen?: string; origen?: string }[];
   notas?: string;
@@ -1170,6 +1179,8 @@ export async function createPipelineBase(data: {
     sueroObtenido: Number(data.sueroObtenido) || 0,
     merma: Number(data.merma) || 0,
     acidezNota: data.acidezNota || '',
+    phAntes: data.phAntes !== undefined && data.phAntes !== null ? Number(data.phAntes) : undefined,
+    phDespues: data.phDespues !== undefined && data.phDespues !== null ? Number(data.phDespues) : undefined,
     yogurtControl: data.yogurtControl,
     costoTotal,
     costoUnitario,
