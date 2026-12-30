@@ -332,6 +332,61 @@ export function getIngredientLotsCatalog(): Record<
   return byItem;
 }
 
+const MESES_ES_CORTO = ['ENE', 'FEB', 'MAR', 'ABR', 'MAY', 'JUN', 'JUL', 'AGO', 'SEP', 'OCT', 'NOV', 'DIC'];
+
+function normMilkMatch(s?: string): string {
+  return String(s || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Detecta si una compra/recepción corresponde a leche de Rancho La Estrella
+ * (ya sea por el nombre del insumo o por el proveedor/rancho).
+ */
+export function isLecheLaEstrellaPurchase(itemNombre?: string, proveedor?: string): boolean {
+  const item = normMilkMatch(itemNombre);
+  const prov = normMilkMatch(proveedor);
+  const isMilk = item.includes('leche') || (!item && prov.includes('estrella'));
+  const isEstrella = item.includes('estrella') || prov.includes('estrella');
+  return isMilk && isEstrella;
+}
+
+/**
+ * Genera un lote entendible con fecha explícita para Leche La Estrella:
+ * Ej. LEC-EST-30DIC2026 (y LEC-EST-30DIC2026-2 si ya existe otro el mismo día).
+ */
+export function generateLecheLaEstrellaLot(fechaStr?: string, existingLots: string[] = []): string {
+  const cleanDate = String(fechaStr || '').trim().slice(0, 10);
+  let year: number;
+  let monthIdx: number;
+  let day: number;
+  const m = cleanDate.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (m) {
+    year = parseInt(m[1], 10);
+    monthIdx = Math.max(0, Math.min(11, parseInt(m[2], 10) - 1));
+    day = parseInt(m[3], 10);
+  } else {
+    const nowMx = new Date(Date.now() - 6 * 60 * 60 * 1000);
+    year = nowMx.getUTCFullYear();
+    monthIdx = nowMx.getUTCMonth();
+    day = nowMx.getUTCDate();
+  }
+  const dd = String(day).padStart(2, '0');
+  const mmm = MESES_ES_CORTO[monthIdx] || 'MES';
+  const base = `LEC-EST-${dd}${mmm}${year}`;
+
+  const used = new Set(existingLots.map((l) => String(l || '').trim().toUpperCase()).filter(Boolean));
+  if (!used.has(base)) return base;
+
+  let seq = 2;
+  while (used.has(`${base}-${seq}`)) seq++;
+  return `${base}-${seq}`;
+}
+
 // Record Purchase (Single or Multi-Line Invoice), convert to Base Unit ($/kg, $/lt, $/pz, $/un), update config & Google Sheets
 export async function recordPurchase(data: {
   fechaCompra: string;
@@ -372,15 +427,28 @@ export async function recordPurchase(data: {
       return { success: false, message: 'No se enviaron líneas de compra para registrar.' };
     }
 
-    // Validación obligatoria de trazabilidad: Lote de Origen requerido en TODAS las líneas de compra
+    // Autogeneración de lote entendible para Leche La Estrella + validación obligatoria en demás insumos
+    const existingPurchaseLots = loadLocalPurchases().map((p) => p.loteOrigen || '').filter(Boolean);
+    const assignedInBatch: string[] = [];
     for (let i = 0; i < linesToProcess.length; i++) {
       const l = linesToProcess[i];
       if (!String(l.loteOrigen || '').trim()) {
+        const provLine = l.origenProveedor || data.proveedor || '';
+        if (isLecheLaEstrellaPurchase(l.itemNombre, provLine)) {
+          const autoLot = generateLecheLaEstrellaLot(data.fechaCompra, [
+            ...existingPurchaseLots,
+            ...assignedInBatch
+          ]);
+          l.loteOrigen = autoLot;
+          assignedInBatch.push(autoLot);
+          continue;
+        }
         return {
           success: false,
           message: `Trazabilidad obligatoria: falta el "Lote de Origen" del proveedor en la línea #${i + 1} (${l.itemNombre || 'Insumo'}). Captura el lote del envase o certificado antes de guardar.`
         };
       }
+      assignedInBatch.push(String(l.loteOrigen).trim());
     }
 
     const config = getProductionConfig();

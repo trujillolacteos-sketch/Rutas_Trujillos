@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { apiFetch } from '../lib/api';
+import { isLecheLaEstrella, buildLecheLaEstrellaLot } from '../utils/milkLot';
 import {
   FileText,
   Plus,
@@ -272,8 +273,15 @@ export default function OdooQuotationsAndSyncPanel({
   const openApproveModal = (q: PurchaseQuotation) => {
     setApprovingQuot(q);
     const init: Record<string, { loteOrigen: string; fechaCaducidad: string }> = {};
+    const usedAuto: string[] = [];
+    const todayIso = new Date().toISOString().slice(0, 10);
     q.lines.forEach((l) => {
-      init[l.id] = { loteOrigen: '', fechaCaducidad: '' };
+      let autoLote = '';
+      if (isLecheLaEstrella(l.itemNombre, q.proveedor)) {
+        autoLote = buildLecheLaEstrellaLot(todayIso, usedAuto);
+        usedAuto.push(autoLote);
+      }
+      init[l.id] = { loteOrigen: autoLote, fechaCaducidad: '' };
     });
     setApproveLotes(init);
     setApproveReceiveWH(true);

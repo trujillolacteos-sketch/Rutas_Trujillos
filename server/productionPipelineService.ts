@@ -5,6 +5,8 @@ import {
   saveLocalProduction,
   loadLocalPackaging,
   saveLocalPackaging,
+  isLecheLaEstrellaPurchase,
+  generateLecheLaEstrellaLot,
   ProductionBatch,
   PackagingBatch,
   PackagingItem
@@ -694,7 +696,11 @@ export async function createPipelineRecepcionLeche(data: {
   const costoUnitarioLeche = lookupCost(mapaCostos, 'Leche entera') || lookupCost(mapaCostos, 'Leche pipa') || 0;
 
   const rancho = (data.rancho || 'Rancho La Estrella').trim() || 'Rancho La Estrella';
-  const lote = (data.loteOrigen || '').trim() || generatePipelineLotCode('LEC', data.fecha, lots);
+  const lote =
+    (data.loteOrigen || '').trim() ||
+    (isLecheLaEstrellaPurchase('Leche entera', rancho)
+      ? generateLecheLaEstrellaLot(data.fecha, lots.map((l) => l.lote))
+      : generatePipelineLotCode('LEC', data.fecha, lots));
   const id = `pipe_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
   const destino: 'termo' | 'pasteurizado' | 'directo_tina' = data.destino || 'termo';
   const termoNumero = (data.termoNumero || (destino === 'termo' ? 'Termo 1' : '')).trim();
@@ -816,10 +822,14 @@ export async function createPipelineDescremado(data: {
     rancho = termoLot.rancho || rancho;
     loteOrigenLeche = termoLot.lote;
   } else if (!loteOrigenLeche) {
-    return {
-      success: false,
-      message: 'Trazabilidad obligatoria: selecciona un lote de Leche en Termo (LT-REC-03) o captura el "Lote de Origen de la Leche".'
-    };
+    if (isLecheLaEstrellaPurchase('Leche entera', rancho)) {
+      loteOrigenLeche = generateLecheLaEstrellaLot(data.fecha, lots.map((l) => l.lote));
+    } else {
+      return {
+        success: false,
+        message: 'Trazabilidad obligatoria: selecciona un lote de Leche en Termo (LT-REC-03) o captura el "Lote de Origen de la Leche".'
+      };
+    }
   }
 
   const mapaCostos = getIngredientCostMap();
@@ -1114,12 +1124,16 @@ export async function createPipelineBase(data: {
     // 2B. Leche entera directa del día (solo si NO se usó Termo — previene duplicar gasto)
     const lecheEnteraLitros = Number(data.lecheEnteraLitros) || 0;
     if (lecheEnteraLitros > 0) {
-      const loteOrigenLeche = String(data.loteOrigenLeche || '').trim();
+      let loteOrigenLeche = String(data.loteOrigenLeche || '').trim();
       if (!loteOrigenLeche) {
-        return {
-          success: false,
-          message: 'Trazabilidad obligatoria: selecciona un Termo (LT-REC-03) o captura el "Lote de Origen de la Leche" directa.'
-        };
+        if (isLecheLaEstrellaPurchase('Leche entera', rancho)) {
+          loteOrigenLeche = generateLecheLaEstrellaLot(data.fecha, lots.map((l) => l.lote));
+        } else {
+          return {
+            success: false,
+            message: 'Trazabilidad obligatoria: selecciona un Termo (LT-REC-03) o captura el "Lote de Origen de la Leche" directa.'
+          };
+        }
       }
       const cuLeche = lookupCost(mapaCostos, 'Leche entera') || lookupCost(mapaCostos, 'Leche pipa') || 0;
       const ctLeche = lecheEnteraLitros * cuLeche;

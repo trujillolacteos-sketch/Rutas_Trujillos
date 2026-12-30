@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { apiFetch } from '../lib/api';
+import { isLecheLaEstrella, buildLecheLaEstrellaLot } from '../utils/milkLot';
 import {
   ShoppingCart,
   Plus,
@@ -193,6 +194,31 @@ export default function PurchasesView({
   // Purchase History Search
   const [historySearch, setHistorySearch] = useState<string>('');
 
+  // Auto-generación de Lote entendible con fecha cuando es Leche La Estrella (LEC-EST-DDMMMAAAA)
+  const isCurrentLecheLaEstrella = useMemo(
+    () => isLecheLaEstrella(selectedItemName, proveedor),
+    [selectedItemName, proveedor]
+  );
+
+  const suggestedLecheLaEstrellaLot = useMemo(() => {
+    if (!isCurrentLecheLaEstrella) return '';
+    const existingLots = [
+      ...purchases.map((p) => p.loteOrigen || ''),
+      ...invoiceLines.map((l) => l.loteOrigen || '')
+    ].filter(Boolean);
+    return buildLecheLaEstrellaLot(fechaCompra, existingLots);
+  }, [isCurrentLecheLaEstrella, fechaCompra, purchases, invoiceLines]);
+
+  useEffect(() => {
+    if (isCurrentLecheLaEstrella) {
+      if (!loteOrigenLinea.trim() || /^LEC-EST-/i.test(loteOrigenLinea.trim())) {
+        setLoteOrigenLinea(suggestedLecheLaEstrellaLot);
+      }
+    } else if (/^LEC-EST-/i.test(loteOrigenLinea.trim())) {
+      setLoteOrigenLinea('');
+    }
+  }, [isCurrentLecheLaEstrella, suggestedLecheLaEstrellaLot]);
+
   // Load initial data
   const loadData = async () => {
     try {
@@ -365,7 +391,9 @@ export default function PurchasesView({
       setErrorMessage('Por favor selecciona o escribe el insumo para agregarlo a la factura.');
       return;
     }
-    if (!loteOrigenLinea.trim()) {
+    const resolvedLote =
+      loteOrigenLinea.trim() || (isCurrentLecheLaEstrella ? suggestedLecheLaEstrellaLot : '');
+    if (!resolvedLote) {
       setErrorMessage('Trazabilidad obligatoria: captura el "Lote de Origen" del proveedor (envase / certificado) antes de agregar la línea.');
       return;
     }
@@ -393,7 +421,7 @@ export default function PurchasesView({
       id: `line-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
       itemNombre: selectedItemName.trim(),
       isIngredient: isIngredientType,
-      loteOrigen: loteOrigenLinea.trim(),
+      loteOrigen: resolvedLote,
       fechaCaducidad: fechaCaducidadLinea.trim() || undefined,
       empaqueTipo,
       empaquesCantidad: qty,
@@ -438,7 +466,9 @@ export default function PurchasesView({
 
     let linesToSubmit = [...invoiceLines];
     if (selectedItemName.trim() && costoTotal && Number(costoTotal) > 0) {
-      if (!loteOrigenLinea.trim()) {
+      const resolvedLote =
+        loteOrigenLinea.trim() || (isCurrentLecheLaEstrella ? suggestedLecheLaEstrellaLot : '');
+      if (!resolvedLote) {
         setErrorMessage('Trazabilidad obligatoria: captura el "Lote de Origen" del proveedor para la línea actual antes de guardar la factura.');
         return;
       }
@@ -453,7 +483,7 @@ export default function PurchasesView({
         id: `line-${Date.now()}`,
         itemNombre: selectedItemName.trim(),
         isIngredient: isIngredientType,
-        loteOrigen: loteOrigenLinea.trim(),
+        loteOrigen: resolvedLote,
         fechaCaducidad: fechaCaducidadLinea.trim() || undefined,
         empaqueTipo,
         empaquesCantidad: qty,
@@ -1165,14 +1195,20 @@ export default function PurchasesView({
 
               {/* Trazabilidad Obligatoria: Lote de Origen y Caducidad */}
               <div className="p-3.5 bg-amber-50/70 rounded-xl border border-amber-300 space-y-2.5">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between flex-wrap gap-1">
                   <span className="text-xs font-black text-amber-900 uppercase tracking-wider flex items-center gap-1.5">
                     <Tag className="w-3.5 h-3.5 text-amber-700" />
                     Trazabilidad Obligatoria de Origen (LT-REC-01 / LT-REC-02)
                   </span>
-                  <span className="text-[10px] font-black bg-rose-100 text-rose-700 px-2 py-0.5 rounded-full border border-rose-200">
-                    Lote Requerido *
-                  </span>
+                  {isCurrentLecheLaEstrella ? (
+                    <span className="text-[10px] font-black bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full border border-emerald-300">
+                      Auto · Leche La Estrella ({suggestedLecheLaEstrellaLot})
+                    </span>
+                  ) : (
+                    <span className="text-[10px] font-black bg-rose-100 text-rose-700 px-2 py-0.5 rounded-full border border-rose-200">
+                      Lote Requerido *
+                    </span>
+                  )}
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>

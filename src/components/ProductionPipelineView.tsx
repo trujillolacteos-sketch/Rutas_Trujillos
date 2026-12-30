@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { apiFetch } from '../lib/api';
 import { AppState } from '../types';
+import { buildLecheLaEstrellaLot } from '../utils/milkLot';
 import {
   RecipesConfigFile,
   validateCaptureAgainstRecipe,
@@ -799,7 +800,7 @@ export default function ProductionPipelineView({
 
   const handleSaveDescremado = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!descTermoLotId && !descLoteOrigenLeche.trim()) {
+    if (!descTermoLotId && !descLoteOrigenLeche.trim() && descRanchoMode !== 'Rancho La Estrella') {
       setFeedback({
         type: 'error',
         text: 'Trazabilidad obligatoria: selecciona un Termo (LT-REC-03) o captura el Lote de Origen de la leche.'
@@ -879,7 +880,13 @@ export default function ProductionPipelineView({
       });
       return;
     }
-    if (!baseOrigenDescremado && !baseTermoLotId && Number(baseLecheEnteraLts) > 0 && !baseLoteOrigenLeche.trim()) {
+    if (
+      !baseOrigenDescremado &&
+      !baseTermoLotId &&
+      Number(baseLecheEnteraLts) > 0 &&
+      !baseLoteOrigenLeche.trim() &&
+      baseRanchoMode !== 'Rancho La Estrella'
+    ) {
       setFeedback({
         type: 'error',
         text: 'Trazabilidad obligatoria: selecciona un Termo o captura el Lote de Origen de la leche entera directa.'
@@ -1882,8 +1889,20 @@ export default function ProductionPipelineView({
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-xs font-bold text-slate-600 mb-1">Lote Origen Leche (opcional · auto LEC-DDMMAA)</label>
-                    <input type="text" value={recLoteOrigen} onChange={(e) => setRecLoteOrigen(e.target.value)} placeholder="Ej. LEC-101226-01 (o dejar vacío)" className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm font-mono" />
+                    <label className="block text-xs font-bold text-slate-600 mb-1">
+                      Lote Origen Leche ({recRanchoMode === 'Rancho La Estrella' ? `auto ${buildLecheLaEstrellaLot(recFecha)}` : 'opcional · auto LEC-DDMMAA'})
+                    </label>
+                    <input
+                      type="text"
+                      value={recLoteOrigen}
+                      onChange={(e) => setRecLoteOrigen(e.target.value)}
+                      placeholder={
+                        recRanchoMode === 'Rancho La Estrella'
+                          ? `Auto: ${buildLecheLaEstrellaLot(recFecha)} (dejar vacío)`
+                          : 'Ej. LEC-101226-01 (o dejar vacío)'
+                      }
+                      className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm font-mono"
+                    />
                   </div>
                   <div>
                     <label className="block text-xs font-bold text-slate-600 mb-1">Notas Plataforma (opcional)</label>
@@ -1992,13 +2011,19 @@ export default function ProductionPipelineView({
                   </div>
                   {!descTermoLotId ? (
                     <div>
-                      <label className="block text-xs font-bold text-rose-700 mb-1">Lote de Origen Leche *</label>
+                      <label className="block text-xs font-bold text-rose-700 mb-1">
+                        Lote de Origen Leche {descRanchoMode === 'Rancho La Estrella' ? '(Auto La Estrella)' : '*'}
+                      </label>
                       <input
                         type="text"
-                        required
+                        required={descRanchoMode !== 'Rancho La Estrella'}
                         value={descLoteOrigenLeche}
                         onChange={(e) => setDescLoteOrigenLeche(e.target.value)}
-                        placeholder="Ej. LEC-101226-01 (obligatorio)"
+                        placeholder={
+                          descRanchoMode === 'Rancho La Estrella'
+                            ? `Auto: ${buildLecheLaEstrellaLot(descFecha)}`
+                            : 'Ej. LEC-101226-01 (obligatorio)'
+                        }
                         className="w-full px-3 py-2 border border-amber-300 rounded-xl text-sm font-mono font-bold bg-amber-50/40"
                       />
                     </div>
@@ -2489,12 +2514,18 @@ export default function ProductionPipelineView({
                       </select>
                     </div>
                     <div>
-                      <label className="block text-xs font-bold text-rose-700 mb-1">Lote Origen Leche Directa *</label>
+                      <label className="block text-xs font-bold text-rose-700 mb-1">
+                        Lote Origen Leche Directa {baseRanchoMode === 'Rancho La Estrella' ? '(Auto La Estrella)' : '*'}
+                      </label>
                       <input
                         type="text"
                         value={baseLoteOrigenLeche}
                         onChange={(e) => setBaseLoteOrigenLeche(e.target.value)}
-                        placeholder="Obligatorio si usa leche directa"
+                        placeholder={
+                          baseRanchoMode === 'Rancho La Estrella'
+                            ? `Auto: ${buildLecheLaEstrellaLot(baseFecha)}`
+                            : 'Obligatorio si usa leche directa'
+                        }
                         className="w-full px-3 py-2 border border-amber-300 rounded-xl text-sm font-mono font-bold bg-amber-50/40"
                       />
                     </div>

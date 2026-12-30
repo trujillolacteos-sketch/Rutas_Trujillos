@@ -9,6 +9,8 @@ import {
   loadLocalPurchases,
   saveLocalPurchases,
   updateProductionCosts,
+  isLecheLaEstrellaPurchase,
+  generateLecheLaEstrellaLot,
   PurchaseRecord
 } from './productionService.ts';
 import {
@@ -708,10 +710,23 @@ export async function approveQuotationToPurchase(params: {
   // Confirmar orden en Odoo (draft/sent -> purchase)
   await executeKw('purchase.order', 'button_confirm', [[q.odooPoId]]);
 
+  const localPurchases = loadLocalPurchases();
+  const fechaCompra = new Date(Date.now() - 6 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  const usedLotsApprove: string[] = localPurchases.map((p) => p.loteOrigen || '').filter(Boolean);
+  const resolvedLineLots = new Map<string, string>();
+  for (const ln of q.lines) {
+    const lInfo = params.lotesPorLinea?.[ln.id] || params.lotesPorLinea?.[String(ln.odooLineId || '')];
+    let lote = (lInfo?.loteOrigen || params.loteOrigenGeneral || '').trim();
+    if (!lote && isLecheLaEstrellaPurchase(ln.itemNombre, q.proveedor)) {
+      lote = generateLecheLaEstrellaLot(fechaCompra, usedLotsApprove);
+      usedLotsApprove.push(lote);
+    }
+    resolvedLineLots.set(ln.id, lote);
+  }
+
   const loteSummary = q.lines
     .map((ln) => {
-      const lInfo = params.lotesPorLinea?.[ln.id] || params.lotesPorLinea?.[String(ln.odooLineId || '')];
-      const lote = (lInfo?.loteOrigen || params.loteOrigenGeneral || '').trim();
+      const lote = resolvedLineLots.get(ln.id) || '';
       return lote ? `${ln.itemNombre}: Lote ${lote}` : null;
     })
     .filter(Boolean)
@@ -746,10 +761,8 @@ export async function approveQuotationToPurchase(params: {
   saveLocalQuotations(quotations);
 
   // Registrar en purchases_store.json (idempotente) + actualizar Costos vigentes (sin tocar lotes ya costeados)
-  const localPurchases = loadLocalPurchases();
   const createdPurchases: PurchaseRecord[] = [];
   const costUpdates: any[] = [];
-  const fechaCompra = new Date().toISOString().slice(0, 10);
 
   for (let idx = 0; idx < q.lines.length; idx++) {
     const ln = q.lines[idx];
@@ -761,7 +774,7 @@ export async function approveQuotationToPurchase(params: {
     if (dup) continue;
 
     const lInfo = params.lotesPorLinea?.[ln.id] || params.lotesPorLinea?.[String(ln.odooLineId || '')];
-    const loteOrigen = (lInfo?.loteOrigen || params.loteOrigenGeneral || '').trim();
+    const loteOrigen = resolvedLineLots.get(ln.id) || (lInfo?.loteOrigen || params.loteOrigenGeneral || '').trim();
     const fechaCaducidad = (lInfo?.fechaCaducidad || params.fechaCaducidadGeneral || '').trim();
     const catItem = resolveOdooProductForAppItem(ln.itemNombre, ln.odooProductId);
     const isIng = catItem ? catItem.tipoPlanta === 'ingrediente' : true;
@@ -1303,7 +1316,13 @@ export async function syncPurchasesAndQuotationsFromOdoo(options?: {
           } else {
             // Extraer lote si venía anotado en la descripción de línea `[Lote: XXX]`
             const loteMatch = String(ln.notas || '').match(/\[Lote:\s*([^\]]+)\]/i);
-            const extractedLote = loteMatch ? loteMatch[1].trim() : '';
+            let extractedLote = loteMatch ? loteMatch[1].trim() : '';
+            if (!extractedLote && isLecheLaEstrellaPurchase(ln.itemNombre, partnerName)) {
+              extractedLote = generateLecheLaEstrellaLot(
+                dateStr,
+                localPurchases.map((p) => p.loteOrigen || '').filter(Boolean)
+              );
+            }
 
             const newRec: PurchaseRecord = {
               id: `PUR-ODOO-${poId}-${ln.odooLineId || Math.random().toString(36).slice(2, 6)}`,
