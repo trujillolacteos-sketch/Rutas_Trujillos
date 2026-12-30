@@ -148,22 +148,46 @@ export async function generateMasterPlan(
     "info",
     `Ajustes de rutas aplicados — Activas de reparto (${activeRouteNames.length}): ${activeRouteNames.join(', ') || 'Ninguna'} | Excluidas (${excludedRouteNames.length}): ${excludedRouteNames.join(', ') || 'Ninguna'}${routesWithInactiveDays.length > 0 ? ` | Días inactivos: ${routesWithInactiveDays.join('; ')}` : ''}`
   );
-  const now = /* @__PURE__ */ new Date();
-  const currentDay = now.getDay();
-  const daysSinceMonday = currentDay === 0 ? 6 : currentDay - 1;
-  const startOfWeek = new Date(now);
-  startOfWeek.setDate(now.getDate() - daysSinceMonday);
-  startOfWeek.setHours(0, 0, 0, 0);
-  const salesByClient = {};
+  const MX_OFFSET_MS = -6 * 60 * 60 * 1000;
+  const nowUtcMs = Date.now();
+  const nowMx = new Date(nowUtcMs + MX_OFFSET_MS);
+  const currentDayMx = nowMx.getUTCDay();
+  const daysSinceMonday = currentDayMx === 0 ? 6 : currentDayMx - 1;
+  // Lunes 00:00:00 hora México (UTC-6) expresado en timestamp UTC (= Lunes 06:00:00 UTC)
+  const startOfWeekUtcMs = Date.UTC(
+    nowMx.getUTCFullYear(),
+    nowMx.getUTCMonth(),
+    nowMx.getUTCDate() - daysSinceMonday,
+    6,
+    0,
+    0,
+    0
+  );
+  const parseOdooOrderUtcMs = (rawDate: any): number => {
+    if (!rawDate) return NaN;
+    const str = String(rawDate).trim();
+    if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(str)) {
+      return Date.parse(str.replace(' ', 'T') + 'Z');
+    }
+    return Date.parse(str);
+  };
+  const salesByClient: Record<number, { volume: number; orderCount: number; boughtThisWeek: boolean; boughtDaysSet: Set<string> }> = {};
   rawSales.forEach((s) => {
     if (s.partner_id && s.partner_id[0]) {
       const cId = s.partner_id[0];
-      if (!salesByClient[cId]) salesByClient[cId] = { volume: 0, orderCount: 0, boughtThisWeek: false };
+      if (!salesByClient[cId]) {
+        salesByClient[cId] = { volume: 0, orderCount: 0, boughtThisWeek: false, boughtDaysSet: new Set<string>() };
+      }
       salesByClient[cId].volume += s.amount_total;
       salesByClient[cId].orderCount += 1;
-      const orderDate = new Date(s.date_order);
-      if (orderDate >= startOfWeek) {
+      const orderUtcMs = parseOdooOrderUtcMs(s.date_order);
+      if (!isNaN(orderUtcMs) && orderUtcMs >= startOfWeekUtcMs) {
         salesByClient[cId].boughtThisWeek = true;
+        const orderMx = new Date(orderUtcMs + MX_OFFSET_MS);
+        const mxDow = orderMx.getUTCDay(); // 1=Lunes .. 6=Sábado
+        if (mxDow >= 1 && mxDow <= 6) {
+          salesByClient[cId].boughtDaysSet.add(DAYS[mxDow - 1]);
+        }
       }
     }
   });
@@ -308,7 +332,7 @@ export async function generateMasterPlan(
 
   const safeDisabled = new Set(Array.isArray(disabledZones) ? disabledZones.map((z: any) => String(z).toLowerCase().trim()) : []);
   const allClients = rawClients.map((c) => {
-    const sales = salesByClient[c.id] || { volume: 0, orderCount: 0, boughtThisWeek: false };
+    const sales = salesByClient[c.id] || { volume: 0, orderCount: 0, boughtThisWeek: false, boughtDaysSet: new Set<string>() };
     const lat = c.partner_latitude || 0;
     const lng = c.partner_longitude || 0;
     const distKm = Math.sqrt((lat - DEPOT.lat) ** 2 + (lng - DEPOT.lng) ** 2) * 111;
@@ -391,6 +415,7 @@ export async function generateMasterPlan(
       isForeign,
       distKm: distKm || 0,
       boughtThisWeek: sales.boughtThisWeek,
+      boughtDaysThisWeek: Array.from(sales.boughtDaysSet || []),
       clientType
     };
   });
@@ -1077,10 +1102,18 @@ export async function generateMasterPlan(
 
       orderedDay.forEach((c: any, vIdx: number) => {
         const existingV = existingVisits.find((ev: any) => ev.clientId === c.id && ev.day === actualDay);
+        const boughtOnThisDay = Array.isArray(c.boughtDaysThisWeek) && c.boughtDaysThisWeek.includes(actualDay);
+        const wasManuallyUpdated = Boolean(existingV && existingV.updatedAt);
+
         let finalStatus = 'PENDIENTE';
         if (existingV && existingV.status && existingV.status !== 'PENDIENTE') {
-          finalStatus = existingV.status;
-        } else if (c.boughtThisWeek) {
+          if (existingV.status === 'SURTIDO' && !wasManuallyUpdated && !boughtOnThisDay) {
+            // Limpiar visitas futuras/otros días auto-marcados como SURTIDO sin venta real en ese día
+            finalStatus = 'PENDIENTE';
+          } else {
+            finalStatus = existingV.status;
+          }
+        } else if (boughtOnThisDay) {
           finalStatus = 'SURTIDO';
         }
 
@@ -1093,7 +1126,8 @@ export async function generateMasterPlan(
           routeId: route.id,
           routeName: route.name,
           day: actualDay,
-          status: finalStatus
+          status: finalStatus,
+          ...(wasManuallyUpdated ? { updatedAt: existingV.updatedAt } : {})
         });
       });
     }
