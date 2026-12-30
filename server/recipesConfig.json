@@ -502,7 +502,7 @@
         { "name": "Mermelada Piña Coco", "per100Base": 10.0, "unit": "kg" },
         { "name": "Mermelada Zarzamora", "per100Base": 10.0, "unit": "kg" }
       ],
-      "notes": "Proceso 5 Momentos (LT-PRO-04): M1 Producción (60 °C mezclado → 70 °C homogeneización + RPM → 78 °C × 5 min pasteurización → 44 °C inoculación; solo Leche en Polvo, Mix yogurt, Cultivo y Natamicina) · M2 Fermentado hasta 24 h (c/2 h) · M3 Refrigerar ≤ 4 °C · M4 Especializar con 1ª merma · M5 Empacar 300 g / 500 g / 1 kg.",
+      "notes": "Proceso 5 Momentos (LT-PRO-04): M1 Producción (60 °C mezclado → 73 °C homogeneización a 1,800 RPM → 78 °C × 5 min pasteurización → 44 °C inoculación; solo Leche en Polvo, Mix yogurt, Cultivo y Natamicina) · M2 Fermentado hasta 24 h (c/2 h) · M3 Refrigerar ≤ 4 °C · M4 Especializar con 1ª merma · M5 Empacar 300 g / 500 g / 1 kg.",
       "ingredients": [
         { "name": "Leche en Polvo", "aliases": ["Leche en polvo"], "per100Base": 3.0, "unit": "kg", "required": true, "minPer100": 1.5, "maxPer100": 8.0, "notes": "Sólidos lácteos agregados a 60 °C" },
         { "name": "Mix yogurt", "aliases": ["Mix Yog", "YogurtMix", "Mix"], "per100Base": 7.0, "unit": "kg", "required": true, "minPer100": 2.0, "maxPer100": 14.0, "notes": "Mix oficial para yogurt (costo editable en catálogo)" },

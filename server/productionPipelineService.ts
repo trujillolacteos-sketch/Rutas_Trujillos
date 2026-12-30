@@ -324,7 +324,7 @@ export const PIPELINE_FAMILIES: FamilyDefinition[] = [
     nombre: 'Yogurt',
     formatoCodigo: 'LT-PRO-04',
     fases: 3,
-    descripcion: '5 momentos (LT-PRO-04): Producción (60/70/78/44 °C · Mix yogurt, Cultivo, Natamicina) → Fermentado (24 h c/2 h) → Refrigerar (4 °C) → Especializar (1ª merma) → Empacar (300 g, 500 g, 1 kg).',
+    descripcion: '5 momentos (LT-PRO-04): Producción (60/73/78/44 °C · Homog. 73 °C a 1,800 RPM · Mix yogurt, Cultivo, Natamicina) → Fermentado (24 h c/2 h) → Refrigerar (4 °C) → Especializar (1ª merma) → Empacar (300 g, 500 g, 1 kg).',
     unidadBase: 'kg',
     insumosSugeridos: [
       { nombre: 'Leche en Polvo', origenDefault: 'SEJUMA / TAASA' },
@@ -394,9 +394,9 @@ export interface YogurtProcessControl {
   acidezD?: number;
   tempLlegadaC?: number;
   hora60C?: string;
-  hora70C?: string;
-  tempHomogeneizacionC?: number; // objetivo 70 °C
-  rpmHomogeneizacion?: number;
+  hora70C?: string; // llegada a 73 °C (post-mezcla / inicio homog.)
+  tempHomogeneizacionC?: number; // objetivo 73 °C
+  rpmHomogeneizacion?: number; // objetivo 1,800 RPM
   horaPasteurizacionInicio?: string; // 78 °C x 5 min
   horaPasteurizacionFin?: string;
   tempPasteurizacionC?: number;

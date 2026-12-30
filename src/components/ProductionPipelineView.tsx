@@ -165,8 +165,8 @@ export default function ProductionPipelineView({
   const [yogTempLlegada, setYogTempLlegada] = useState('');
   const [yogHora60, setYogHora60] = useState('');
   const [yogHora70, setYogHora70] = useState('');
-  const [yogTempHomo, setYogTempHomo] = useState('70');
-  const [yogRpmHomo, setYogRpmHomo] = useState('');
+  const [yogTempHomo, setYogTempHomo] = useState('73');
+  const [yogRpmHomo, setYogRpmHomo] = useState('1800');
   const [yogHoraPastIni, setYogHoraPastIni] = useState('');
   const [yogHoraPastFin, setYogHoraPastFin] = useState('');
   const [yogTempPast, setYogTempPast] = useState('78');
@@ -1029,7 +1029,8 @@ export default function ProductionPipelineView({
         setYogTempLlegada('');
         setYogHora60('');
         setYogHora70('');
-        setYogRpmHomo('');
+        setYogTempHomo('73');
+        setYogRpmHomo('1800');
         setYogHoraPastIni('');
         setYogHoraPastFin('');
         setYogHora44('');
@@ -3233,7 +3234,7 @@ export default function ProductionPipelineView({
                         />
                       </div>
                       <div>
-                        <label className="block text-[10px] font-bold text-purple-900 mb-0.5">Calent./Mezcla 70 °C</label>
+                        <label className="block text-[10px] font-bold text-purple-900 mb-0.5">Calent./Mezcla 73 °C</label>
                         <input
                           type="time"
                           value={yogHora70}
@@ -3245,7 +3246,7 @@ export default function ProductionPipelineView({
 
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                       <div>
-                        <label className="block text-[10px] font-bold text-purple-900 mb-0.5">Homog. Temp (°C · obj 70)</label>
+                        <label className="block text-[10px] font-bold text-purple-900 mb-0.5">Homog. Temp (°C · obj 73)</label>
                         <input
                           type="number"
                           step="0.1"
@@ -3255,13 +3256,13 @@ export default function ProductionPipelineView({
                         />
                       </div>
                       <div>
-                        <label className="block text-[10px] font-bold text-purple-900 mb-0.5">Homog. RPM</label>
+                        <label className="block text-[10px] font-bold text-purple-900 mb-0.5">Homog. RPM (obj 1,800)</label>
                         <input
                           type="number"
                           value={yogRpmHomo}
                           onChange={(e) => setYogRpmHomo(e.target.value)}
-                          placeholder="Revoluciones"
-                          className="w-full px-2 py-1.5 border border-purple-200 rounded-lg text-xs bg-white"
+                          placeholder="Obj. 1800 RPM"
+                          className="w-full px-2 py-1.5 border border-purple-200 rounded-lg text-xs bg-white font-bold"
                         />
                       </div>
                       <div>
